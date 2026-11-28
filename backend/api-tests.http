@@ -131,13 +131,13 @@ Authorization: Bearer {{ngo.response.body.token}}
 GET {{base}}/tasks/available
 Authorization: Bearer {{volunteer.response.body.token}}
 
-### Combined pickup trips (the seeded Rizq trip: Savour Foods + Kabul Restaurant)
+### Combined pickup trips (one per NGO; Chhipa is a full meal: biryani + kababs + naan)
 # @name trips
 GET {{base}}/tasks/trips
 Authorization: Bearer {{volunteer.response.body.token}}
 
 ### Claim the first trip (all stops at once)
-POST {{base}}/tasks/trips/{{trips.response.body.trips[0].requestId}}/claim
+POST {{base}}/tasks/trips/{{trips.response.body.trips[0].ngoId}}/claim
 Authorization: Bearer {{volunteer.response.body.token}}
 Content-Type: application/json
 
@@ -146,6 +146,43 @@ Content-Type: application/json
 ### My tasks
 GET {{base}}/tasks/mine
 Authorization: Bearer {{volunteer.response.body.token}}
+
+### Food Rider: go off / on duty (only on-duty riders can claim)
+PATCH {{base}}/riders/me/duty
+Authorization: Bearer {{volunteer.response.body.token}}
+Content-Type: application/json
+
+{ "onDuty": true }
+
+### Food Rider: my record (deliveries, ratings, warnings, badges)
+GET {{base}}/riders/me/record
+Authorization: Bearer {{volunteer.response.body.token}}
+
+### Food Rider: my applications and organisations
+GET {{base}}/riders/applications
+Authorization: Bearer {{volunteer.response.body.token}}
+
+### Organisations a rider can apply to
+GET {{base}}/riders/organisations?type=NGO
+Authorization: Bearer {{volunteer.response.body.token}}
+
+### ---------------------------------------------------------------- ORGANISATION: approve a rider (Savour Foods)
+
+### Savour Foods' riders and applications (Saim Javed is waiting)
+# @name savourRiders
+GET {{base}}/riders/organisation?status=PENDING
+Authorization: Bearer {{restaurant.response.body.token}}
+
+### Approve the first applicant after checking the CNIC in person
+PATCH {{base}}/riders/organisation/{{savourRiders.response.body.riders[0].id}}
+Authorization: Bearer {{restaurant.response.body.token}}
+Content-Type: application/json
+
+{ "action": "APPROVE", "cnicChecked": true }
+
+### How riders rate Savour Foods
+GET {{base}}/riders/organisation/rating
+Authorization: Bearer {{restaurant.response.body.token}}
 
 ### ---------------------------------------------------------------- ADMIN
 

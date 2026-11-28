@@ -22,6 +22,7 @@ import adminRoutes from './modules/notifications-admin/admin.routes.js';
 import locationRoutes from './modules/location/location.routes.js';
 import ngoDirectoryRoutes from './modules/location/ngo-directory.routes.js';
 import reliabilityRoutes from './modules/tracking/reliability.routes.js';
+import riderRoutes from './modules/riders/rider.routes.js';
 import foodPreventionRoutes from './modules/food-prevention/food.routes.js'; // Member 2
 import eventRoutes from './modules/events/event.routes.js'; // Member 2
 import impactRoutes from './modules/impact/impact.routes.js'; // Member 2
@@ -56,6 +57,7 @@ export function createApp() {
   app.use('/api/requests', requestRoutes);
   app.use('/api/allocations', allocationRoutes);
   app.use('/api/tasks', rescueRoutes);
+  app.use('/api/riders', riderRoutes); // Food Riders: applications, duty, records, ratings
   app.use('/api/reports', reportRoutes);
   app.use('/api/reliability', reliabilityRoutes);
   app.use('/api/notifications', notificationRoutes);

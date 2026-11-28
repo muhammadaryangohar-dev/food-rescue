@@ -1,7 +1,7 @@
 // Islamabad demo dataset for FoodRescue.
 //
 // ACADEMIC DEMO DATA — READ THIS:
-//  - Organisation names are real, well-known Islamabad restaurants, hotels/venues
+//  - Organisation names are real, well-known Islamabad and Rawalpindi restaurants, hotels/venues
 //    and NGOs, used ONLY to make the CSC336 project demo realistic. None of them is
 //    affiliated with FoodRescue, and every listing, request, donation and rescue in
 //    this database is SIMULATED.
@@ -20,48 +20,59 @@
 // The short demo logins (restaurant@, ngo@, volunteer@ ...) are attached to some of
 // these organisations so the documented test accounts keep working.
 
-// ---------------------------------------------------------------- restaurants (35)
+// ---------------------------------------------------------------- restaurants (40)
+// 35 desi restaurants (Islamabad and Rawalpindi: desi kitchens cook in large batches, so
+// they have the most surplus) plus 4 bakeries and KFC. Names come from public food guides
+// (Graana, Dawn, ProPakistani, Tribune, Foodpanda listings).
 // [slug, name, area, address, status, menu style]
 export const RESTAURANTS = [
-  ['savour-foods', 'Savour Foods', 'Blue Area', 'Jinnah Avenue, Blue Area', 'VERIFIED', 'desi'],
-  ['kabul-restaurant', 'Kabul Restaurant', 'F-7', 'Jinnah Super Market, F-7 Markaz', 'VERIFIED', 'afghan'],
+  // ---- Islamabad desi (20)
+  ['savour-foods', 'Savour Foods', 'Blue Area', 'Jinnah Avenue, Blue Area', 'VERIFIED', 'biryani'],
   ['usmania', 'Usmania Restaurant', 'Blue Area', 'Jinnah Avenue, Blue Area', 'VERIFIED', 'desi'],
-  ['chaaye-khana', 'Chaaye Khana', 'F-6', 'Super Market, F-6 Markaz', 'VERIFIED', 'cafe'],
-  ['hot-spot', 'Hot Spot', 'Kohsar Market (F-6/3)', 'Kohsar Market, F-6/3', 'VERIFIED', 'cafe'],
-  ['street-1-cafe', 'Street 1 Cafe', 'Kohsar Market (F-6/3)', 'Kohsar Market, F-6/3', 'VERIFIED', 'continental'],
-  ['tuscany-courtyard', 'Tuscany Courtyard', 'F-6', 'F-6/3, near Kohsar Market', 'VERIFIED', 'italian'],
+  ['bundu-khan', 'Bundu Khan', 'Blue Area', 'Jinnah Avenue, Blue Area', 'VERIFIED', 'bbq'],
+  ['tandoori', 'Tandoori Restaurant', 'Blue Area', 'Blue Area', 'VERIFIED', 'bbq'],
+  ['chaman-biryani', 'Chaman Biryani', 'G-7', 'G-7/2, Blue Area', 'VERIFIED', 'biryani'],
+  ['haleem-ghar', 'Haleem Ghar', 'G-7', 'Ginza Center, G-7/2, Blue Area', 'PENDING', 'nashta'],
   ['des-pardes', 'Des Pardes', 'Saidpur Village', 'Saidpur Village', 'VERIFIED', 'desi'],
+  ['kabul-restaurant', 'Kabul Restaurant', 'F-7', 'Jinnah Super Market, F-7 Markaz', 'VERIFIED', 'afghan'],
+  ['biryani-hut', 'Biryani Hut', 'F-7', 'Jinnah Super Market, F-7 Markaz', 'VERIFIED', 'biryani'],
+  ['butt-karahi-f8', 'Butt Karahi Tikka F-8', 'F-8', 'F-8 Markaz', 'VERIFIED', 'bbq'],
+  ['bismillah-tikka', 'Bismillah Tikka & Chargha', 'F-8', 'F-8/2 Market', 'VERIFIED', 'bbq'],
+  ['dilli-darwaza', 'Dilli Darwaza (The Nihari Shop)', 'F-8', 'F-8/1', 'VERIFIED', 'nashta'],
+  ['chatthas', "Chattha's", 'F-10', 'Tariq Market, F-10/2', 'VERIFIED', 'nashta'],
+  ['student-biryani', 'Student Biryani F-10', 'F-10', 'F-10 Markaz', 'VERIFIED', 'biryani'],
+  ['cheema-chattha', 'Cheema & Chattha', 'F-11', 'F-11/2', 'VERIFIED', 'desi'],
+  ['jahangir-melody', 'Jahangir Restaurant (Melody)', 'G-6', 'Melody Food Park, G-6 Markaz', 'VERIFIED', 'desi'],
+  ['galaxy-food', 'Galaxy Food Restaurant (Melody)', 'G-6', 'Melody Food Park, G-6 Markaz', 'PENDING', 'bbq'],
+  ['chilman', 'Chilman Restaurant', 'G-9', 'Ramzan Plaza, G-9 Markaz', 'VERIFIED', 'desi'],
+  ['karachi-naseeb-biryani', 'Karachi Naseeb Biryani', 'G-9', 'G-9 Markaz', 'VERIFIED', 'biryani'],
+  ['habibi-i8', 'Habibi Restaurant I-8', 'I-8', 'I-8 Markaz', 'VERIFIED', 'bbq'],
+  // ---- Rawalpindi desi (15)
+  ['savour-foods-pindi', 'Savour Foods Rawalpindi', 'Stadium Road, Rawalpindi', 'Pindi Food Street, Cricket Stadium Road', 'VERIFIED', 'biryani'],
+  ['butt-karahi-stadium', 'Butt Karahi Tikka Stadium Road', 'Stadium Road, Rawalpindi', 'Cricket Stadium Road, Shamsabad', 'VERIFIED', 'bbq'],
+  ['habibi-pindi', 'Habibi Restaurant Rawalpindi', 'Stadium Road, Rawalpindi', 'Stadium Road', 'VERIFIED', 'bbq'],
+  ['butt-karahi-saddar', 'Butt Karahi Saddar', 'Saddar, Rawalpindi', 'Saddar', 'VERIFIED', 'bbq'],
+  ['monal-downtown', 'Monal Downtown', 'Saddar, Rawalpindi', 'Saddar', 'VERIFIED', 'desi'],
+  ['lasania', 'Lasania Restaurant', 'Saddar, Rawalpindi', 'Main Murree Road, Saddar', 'VERIFIED', 'desi'],
+  ['jazeera-foods', 'Jazeera Foods', 'Satellite Town, Rawalpindi', 'Commercial Market, Satellite Town', 'VERIFIED', 'desi'],
+  ['refreshment-center', 'Refreshment Center', 'Satellite Town, Rawalpindi', 'Commercial Market Road, Satellite Town', 'VERIFIED', 'nashta'],
+  ['kala-khan-nihari', 'Kala Khan Nihari', 'Kartarpura, Rawalpindi', 'Kartarpura Food Street', 'VERIFIED', 'nashta'],
+  ['sufi-jee-nashta', 'Sufi Jee Nashta House', 'Kartarpura, Rawalpindi', 'Kartarpura Food Street', 'VERIFIED', 'nashta'],
+  ['iqbal-tikka-house', 'Iqbal Tikka House', 'Kartarpura, Rawalpindi', 'Kartarpura, old city', 'VERIFIED', 'bbq'],
+  ['tandoori-pwd', 'Tandoori Restaurant PWD', 'PWD, Rawalpindi', 'PWD Housing Society', 'VERIFIED', 'bbq'],
+  ['bbq-tonight-bahria', 'BBQ Tonight Bahria Town', 'Bahria Town Phase 7', 'Food Street, Bahria Town Phase 7', 'VERIFIED', 'bbq'],
+  ['amir-shinwari', 'Amir Shinwari Restaurant', 'Bahria Town Phase 4', 'Civic Centre, Bahria Town Phase 4', 'VERIFIED', 'afghan'],
+  ['khiva-revolving', 'Khiva Revolving Restaurant', 'Bahria Town Phase 4', 'STS Mall, Civic Centre, Bahria Town Phase 4', 'VERIFIED', 'desi'],
+  // ---- Bakeries and KFC (kept)
   ['burning-brownie', 'Burning Brownie', 'F-7', 'F-7/2', 'VERIFIED', 'bakery'],
-  ['bravo-foods', 'Bravo Foods', 'F-7', 'Jinnah Super Market, F-7 Markaz', 'VERIFIED', 'fastfood'],
-  ['howdy', 'Howdy', 'F-7', 'F-7 Markaz', 'VERIFIED', 'fastfood'],
-  ['ranchers', 'Ranchers', 'F-7', 'F-7 Markaz', 'VERIFIED', 'fastfood'],
   ['tehzeeb-bakers', 'Tehzeeb Bakers', 'Blue Area', 'Jinnah Avenue, Blue Area', 'VERIFIED', 'bakery'],
   ['rahat-bakers', 'Rahat Bakers', 'F-8', 'F-8 Markaz', 'VERIFIED', 'bakery'],
   ['kitchen-cuisine', 'Kitchen Cuisine', 'Blue Area', 'Blue Area', 'VERIFIED', 'bakery'],
   ['kfc-f7', 'KFC F-7', 'F-7', 'Jinnah Super Market, F-7 Markaz', 'VERIFIED', 'fastfood'],
-  ['mcdonalds-f9', "McDonald's F-9 Park", 'F-9 Park', 'F-9 Park', 'VERIFIED', 'fastfood'],
-  ['pizza-hut-f10', 'Pizza Hut F-10', 'F-10', 'F-10 Markaz', 'VERIFIED', 'fastfood'],
-  ['hardees-centaurus', "Hardee's Centaurus", 'Centaurus (F-8/4)', 'The Centaurus Mall, F-8/4', 'VERIFIED', 'fastfood'],
-  ['cheezious-i8', 'Cheezious I-8', 'I-8', 'I-8 Markaz', 'VERIFIED', 'fastfood'],
-  ['mandarin-kitchen', 'Mandarin Kitchen', 'Blue Area', 'Blue Area', 'VERIFIED', 'chinese'],
-  ['cafe-lattice', 'Cafe Lattice', 'F-7', 'F-7/3', 'VERIFIED', 'cafe'],
-  ['ginyaki', 'Ginyaki', 'F-7', 'F-7 Markaz', 'VERIFIED', 'chinese'],
-  ['gloria-jeans', "Gloria Jean's Coffees Centaurus", 'Centaurus (F-8/4)', 'The Centaurus Mall, F-8/4', 'VERIFIED', 'cafe'],
-  ['fatburger', 'Fatburger', 'F-7', 'F-7 Markaz', 'VERIFIED', 'fastfood'],
-  ['cafe-aylanto', 'Cafe Aylanto', 'F-7', 'F-7/3', 'PENDING', 'continental'],
-  ['asian-wok', 'Asian Wok', 'F-7', 'F-7 Markaz', 'PENDING', 'chinese'],
-  ['nandos-f7', "Nando's F-7", 'F-7', 'Jinnah Super Market, F-7 Markaz', 'VERIFIED', 'continental'],
-  ['optp-f10', 'OPTP F-10', 'F-10', 'F-10 Markaz', 'VERIFIED', 'fastfood'],
-  ['dominos-g9', "Domino's G-9", 'G-9', 'G-9 Markaz', 'VERIFIED', 'fastfood'],
-  ['bundu-khan', 'Bundu Khan', 'Blue Area', 'Jinnah Avenue, Blue Area', 'VERIFIED', 'desi'],
-  ['tandoori', 'Tandoori Restaurant', 'Blue Area', 'Blue Area', 'VERIFIED', 'desi'],
-  ['tim-hortons', 'Tim Hortons Centaurus', 'Centaurus (F-8/4)', 'The Centaurus Mall, F-8/4', 'VERIFIED', 'cafe'],
-  ['14th-street-pizza', '14th Street Pizza', 'Bahria Town Phase 7', 'Civic Centre, Bahria Town Phase 7', 'VERIFIED', 'fastfood'],
-  ['hot-and-chilli', 'Hot & Chilli', 'DHA Phase 2', 'Sector E Commercial, DHA Phase 2', 'VERIFIED', 'fastfood'],
 ];
 
 // Restaurants whose food licence has expired (the admin cannot approve them until renewed)
-export const EXPIRED_LICENCE = ['cafe-aylanto'];
+export const EXPIRED_LICENCE = ['haleem-ghar'];
 
 // ---------------------------------------------------------------- marquees / caterers (27)
 // Hotels, banquet venues, marquees and caterers that cook for weddings, conferences and banquets
@@ -156,35 +167,52 @@ export const MANAGER_NAMES = [
   'Hammad Rauf', 'Javeria Ahsan', 'Salman Zia', 'Arooj Fatima', 'Daniyal Kiani',
 ];
 
-// Volunteers (fictional) [name, availability, service area or null = anywhere, status, no-shows]
-export const VOLUNTEERS = [
-  ['Hassan Raza', 'Evenings, 6–10 pm', null, 'VERIFIED', 0],
-  ['Areeba Khan', 'Weekends', 'F-7', 'VERIFIED', 0],
-  ['Muhammad Owais', 'Weekday afternoons', 'Blue Area', 'VERIFIED', 0],
-  ['Laiba Farooq', 'Evenings', 'F-6', 'VERIFIED', 0],
-  ['Abdullah Sheikh', 'Any time', null, 'VERIFIED', 1],
-  ['Maryam Tahir', 'Weekends', 'G-9', 'VERIFIED', 0],
-  ['Ibrahim Malik', 'Late nights (after 10 pm)', 'F-8', 'VERIFIED', 0],
-  ['Noor Fatima', 'Evenings', 'I-8', 'VERIFIED', 0],
-  ['Zain Ul Abideen', 'Weekday mornings', 'G-10', 'VERIFIED', 2],
-  ['Eman Rizwan', 'Weekends', 'F-10', 'VERIFIED', 0],
-  ['Saim Javed', 'Evenings', null, 'PENDING', 0],
-  ['Alishba Noor', 'Any time', 'G-11', 'PENDING', 0],
-  ['Ayan Qureshi', 'Evenings', 'E-11', 'VERIFIED', 0],
-  ['Mahrukh Ali', 'Weekends', 'Bahria Town Phase 7', 'VERIFIED', 0],
-  ['Shayan Akhtar', 'Any time', 'DHA Phase 2', 'VERIFIED', 0],
+// ---------------------------------------------------------------- Food Riders (25)
+// Shown to users as "Food Riders" (role VOLUNTEER in the code). All people are FICTIONAL;
+// CNICs are fake (they start with 99999, which is not a real district code) and only
+// their fingerprint and last 4 digits are stored. Each rider applied to 1 to 3
+// organisations that checked the CNIC; the first approval makes the account VERIFIED.
+// hours: [from, to] in Pakistan time (null = any time). orgs: [slug, membership status, reason?]
+export const RIDERS = [
+  // demo logins: volunteer@ (Hassan), volunteer2@ (Areeba), volunteer-pending@ (Saim)
+  { name: 'Hassan Raza', availability: 'Any time, mostly evenings', area: null, vehicle: 'CAR', capacity: 200, hours: null, onDuty: true, noShows: 0, orgs: [['rizq', 'APPROVED'], ['savour-foods', 'APPROVED'], ['edhi-foundation', 'APPROVED']] },
+  { name: 'Areeba Khan', availability: 'Any time', area: 'F-7', vehicle: 'RICKSHAW', capacity: 120, hours: null, onDuty: true, noShows: 0, orgs: [['robin-hood-army', 'APPROVED'], ['kabul-restaurant', 'APPROVED']] },
+  { name: 'Muhammad Owais', availability: 'Weekday afternoons', area: 'Blue Area', vehicle: 'MOTORBIKE', capacity: 40, hours: [12, 18], onDuty: true, noShows: 0, orgs: [['usmania', 'APPROVED'], ['saylani', 'APPROVED']] },
+  { name: 'Laiba Farooq', availability: 'Evenings', area: 'F-6', vehicle: 'CAR', capacity: 150, hours: [17, 23], onDuty: true, noShows: 0, orgs: [['robin-hood-army', 'APPROVED'], ['tehzeeb-bakers', 'APPROVED']] },
+  { name: 'Abdullah Sheikh', availability: 'Any time', area: null, vehicle: 'MOTORBIKE', capacity: 40, hours: null, onDuty: true, noShows: 1, orgs: [['edhi-foundation', 'APPROVED']] },
+  { name: 'Maryam Tahir', availability: 'Weekends', area: 'G-9', vehicle: 'CAR', capacity: 150, hours: [10, 20], onDuty: false, noShows: 0, orgs: [['karachi-naseeb-biryani', 'APPROVED'], ['chhipa', 'APPROVED']] },
+  { name: 'Ibrahim Malik', availability: 'Late nights (after 10 pm)', area: 'F-8', vehicle: 'MOTORBIKE', capacity: 40, hours: [22, 6], onDuty: true, noShows: 0, orgs: [['rizq', 'APPROVED'], ['butt-karahi-f8', 'APPROVED'], ['dilli-darwaza', 'PENDING']] },
+  { name: 'Noor Fatima', availability: 'Evenings', area: 'I-8', vehicle: 'RICKSHAW', capacity: 120, hours: [17, 23], onDuty: true, noShows: 0, orgs: [['habibi-i8', 'APPROVED'], ['saylani', 'APPROVED'], ['chhipa', 'APPROVED']] },
+  { name: 'Zain Ul Abideen', availability: 'Weekday mornings', area: 'G-10', vehicle: 'BICYCLE', capacity: 20, hours: [7, 13], onDuty: false, noShows: 2, orgs: [['akhuwat', 'APPROVED']] },
+  { name: 'Eman Rizwan', availability: 'Weekends', area: 'F-10', vehicle: 'CAR', capacity: 150, hours: null, onDuty: true, noShows: 0, orgs: [['student-biryani', 'APPROVED'], ['sos-village', 'APPROVED']] },
+  { name: 'Saim Javed', availability: 'Evenings', area: null, vehicle: 'MOTORBIKE', capacity: 40, hours: null, onDuty: false, noShows: 0, orgs: [['savour-foods', 'PENDING'], ['edhi-foundation', 'PENDING']] },
+  { name: 'Alishba Noor', availability: 'Any time', area: 'G-11', vehicle: 'BICYCLE', capacity: 20, hours: null, onDuty: false, noShows: 0, orgs: [['rizq', 'REJECTED', 'We need riders with a motorbike or car for our evening runs'], ['akhuwat', 'PENDING']] },
+  { name: 'Ayan Qureshi', availability: 'Evenings', area: 'E-11', vehicle: 'CAR', capacity: 150, hours: [16, 0], onDuty: true, noShows: 0, orgs: [['margalla-grande', 'APPROVED'], ['monal-marquee', 'APPROVED'], ['saylani', 'APPROVED']] },
+  { name: 'Mahrukh Ali', availability: 'Weekends', area: 'Bahria Town Phase 7', vehicle: 'RICKSHAW', capacity: 120, hours: null, onDuty: true, noShows: 0, orgs: [['bbq-tonight-bahria', 'APPROVED'], ['bahria-community-kitchen', 'APPROVED']] },
+  { name: 'Shayan Akhtar', availability: 'Any time', area: 'DHA Phase 2', vehicle: 'CAR', capacity: 150, hours: null, onDuty: true, noShows: 0, orgs: [['zarrar-banquet', 'APPROVED'], ['capital-banquet', 'APPROVED'], ['dha-welfare-dastarkhwan', 'APPROVED']] },
+  { name: 'Hamza Iqbal', availability: 'Afternoons', area: 'Saddar, Rawalpindi', vehicle: 'MOTORBIKE', capacity: 40, hours: [11, 19], onDuty: true, noShows: 0, orgs: [['savour-foods-pindi', 'APPROVED'], ['butt-karahi-saddar', 'APPROVED']] },
+  { name: 'Ayesha Siddiqui', availability: 'Evenings', area: 'Satellite Town, Rawalpindi', vehicle: 'RICKSHAW', capacity: 120, hours: [16, 23], onDuty: true, noShows: 0, orgs: [['jazeera-foods', 'APPROVED'], ['refreshment-center', 'APPROVED']] },
+  { name: 'Usman Ghani', availability: 'Early mornings (nashta time)', area: 'Kartarpura, Rawalpindi', vehicle: 'MOTORBIKE', capacity: 40, hours: [5, 11], onDuty: true, noShows: 0, orgs: [['kala-khan-nihari', 'APPROVED'], ['sufi-jee-nashta', 'APPROVED']] },
+  { name: 'Hira Aslam', availability: 'Evenings', area: 'Stadium Road, Rawalpindi', vehicle: 'CAR', capacity: 150, hours: [17, 0], onDuty: true, noShows: 0, orgs: [['habibi-pindi', 'APPROVED'], ['butt-karahi-stadium', 'APPROVED']] },
+  { name: 'Bilal Ahmed', availability: 'Any time', area: 'PWD, Rawalpindi', vehicle: 'MOTORBIKE', capacity: 40, hours: null, onDuty: true, noShows: 0, orgs: [['tandoori-pwd', 'APPROVED'], ['dha-welfare-dastarkhwan', 'APPROVED']] },
+  { name: 'Sana Javaid', availability: 'Weekends and evenings', area: 'Bahria Town Phase 4', vehicle: 'CAR', capacity: 150, hours: null, onDuty: true, noShows: 0, orgs: [['amir-shinwari', 'APPROVED'], ['khiva-revolving', 'APPROVED'], ['rubaish-marquee', 'APPROVED']] },
+  { name: 'Talha Mehmood', availability: 'Wedding nights', area: 'Islamabad Expressway', vehicle: 'RICKSHAW', capacity: 120, hours: [18, 2], onDuty: false, noShows: 0, orgs: [['fortress-marquee', 'APPROVED'], ['empire-marquee', 'APPROVED']] },
+  { name: 'Zoya Imran', availability: 'Afternoons', area: 'G-6', vehicle: 'BICYCLE', capacity: 20, hours: [12, 18], onDuty: true, noShows: 0, orgs: [['jahangir-melody', 'APPROVED'], ['thali', 'APPROVED']] },
+  // Suspended by one organisation (still works for another): shows that a suspension is per organisation
+  { name: 'Danish Raza', availability: 'Evenings', area: 'F-11', vehicle: 'MOTORBIKE', capacity: 40, hours: null, onDuty: true, noShows: 1, orgs: [['cheema-chattha', 'SUSPENDED', 'Arrived 40 minutes late twice this week'], ['sos-village', 'APPROVED']] },
+  // Blocked by an admin everywhere (account REJECTED), although an organisation had approved her
+  { name: 'Kiran Shah', availability: 'Any time', area: 'G-13', vehicle: 'CAR', capacity: 150, hours: null, onDuty: false, noShows: 3, blocked: true, orgs: [['saylani', 'APPROVED']] },
 ];
 
 // Menu items by restaurant style: [name, category name, typical daily sales]
 export const MENUS = {
-  desi: [['Chicken Biryani', 'Rice and biryani', 120], ['Chicken Karahi', 'Cooked meals', 80], ['Naan', 'Bread and bakery', 300], ['Daal Mash', 'Lentils and vegetable dishes', 70], ['Halwa Puri', 'Breakfast items', 90]],
+  desi: [['Chicken Biryani', 'Rice and biryani', 120], ['Chicken Karahi', 'Cooked meals', 80], ['Naan', 'Bread and bakery', 300], ['Daal Mash', 'Lentils and vegetable dishes', 70], ['Mutton Qorma', 'Cooked meals', 60]],
   afghan: [['Kabuli Pulao', 'Rice and biryani', 110], ['Chapli Kabab', 'Barbecue and kababs', 90], ['Afghani Naan', 'Bread and bakery', 250], ['Mutton Tikka', 'Barbecue and kababs', 60]],
-  cafe: [['Club Sandwich', 'Cooked meals', 70], ['Chicken Pasta', 'Pizza and pasta', 50], ['Croissant', 'Bread and bakery', 60], ['Cold Coffee', 'Drinks and juices', 80]],
-  continental: [['Grilled Chicken Platter', 'Barbecue and kababs', 60], ['Alfredo Pasta', 'Pizza and pasta', 55], ['Garlic Bread', 'Bread and bakery', 80], ['Caesar Salad', 'Salads and raita', 40]],
-  italian: [['Lasagna', 'Pizza and pasta', 45], ['Margherita Pizza', 'Pizza and pasta', 70], ['Tiramisu', 'Sweets and desserts', 40], ['Garden Salad', 'Salads and raita', 30]],
   bakery: [['Chicken Patties', 'Bread and bakery', 200], ['Sandwich Bread', 'Bread and bakery', 150], ['Chocolate Pastry', 'Sweets and desserts', 120], ['Milk Cake', 'Dairy', 60]],
-  fastfood: [['Zinger Burger', 'Fast food', 180], ['Fries', 'Fast food', 220], ['Chicken Wrap', 'Fast food', 90], ['Fajita Pizza', 'Pizza and pasta', 70], ['Soft Drinks', 'Drinks and juices', 250]],
-  chinese: [['Chicken Fried Rice', 'Rice and biryani', 90], ['Chicken Manchurian', 'Cooked meals', 70], ['Hot and Sour Soup', 'Cooked meals', 60], ['Vegetable Chowmein', 'Lentils and vegetable dishes', 50]],
+  fastfood: [['Zinger Burger', 'Fast food', 180], ['Fries', 'Fast food', 220], ['Chicken Wrap', 'Fast food', 90], ['Hot Wings', 'Fast food', 120], ['Soft Drinks', 'Drinks and juices', 250]],
+  bbq: [['Chicken Tikka', 'Barbecue and kababs', 90], ['Seekh Kabab', 'Barbecue and kababs', 110], ['Chicken Karahi', 'Cooked meals', 70], ['Naan', 'Bread and bakery', 280]],
+  biryani: [['Chicken Biryani', 'Rice and biryani', 160], ['Beef Pulao', 'Rice and biryani', 90], ['Shami Kabab', 'Barbecue and kababs', 80], ['Raita', 'Salads and raita', 120]],
+  nashta: [['Halwa Puri', 'Breakfast items', 150], ['Beef Nihari', 'Nihari and haleem', 90], ['Chicken Haleem', 'Nihari and haleem', 70], ['Chana', 'Lentils and vegetable dishes', 110], ['Khamiri Roti', 'Bread and bakery', 250]],
   // marquees / caterers: a typical Pakistani wedding / banquet menu (planned per event)
   marquee: [
     ['Chicken Biryani', 'Rice and biryani', 0], ['Mutton Qorma', 'Cooked meals', 0], ['Chicken Tikka and Seekh Kabab', 'Barbecue and kababs', 0],

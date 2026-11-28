@@ -15,6 +15,8 @@ import { newNonce, deriveOtp, hashOtp } from '../../lib/otp.js';
 import { sweepLocked } from './sweep.service.js';
 import { triggerMatching } from '../matching/matching.trigger.js';
 import { pkTimeLabel } from '../../lib/time.js';
+import { haversineKm } from '../../lib/haversine.js';
+import { inWorkingHours, riderPoint } from '../../lib/riders.js';
 
 const minutesFromNow = (m) => new Date(Date.now() + m * 60_000);
 const earliest = (...dates) => new Date(Math.min(...dates.filter(Boolean).map((d) => new Date(d).getTime())));
@@ -236,17 +238,24 @@ export async function acceptAllocation(user, allocationId, { selfCollect = false
 
     await notifyUsers(tx, await listingDonorUserIds(tx, listing), {
       type: 'OFFER_ACCEPTED',
-      message: `${request.ngo?.name || 'An NGO'} accepted ${allocation.quantity} servings from listing #${listing.id}. ${selfCollect ? 'The NGO will collect it.' : 'A volunteer will collect it.'} Your pickup code is in the task screen.`,
+      message: `${request.ngo?.name || 'An NGO'} accepted ${allocation.quantity} servings from listing #${listing.id}. ${selfCollect ? 'The NGO will collect it.' : 'A Food Rider will collect it.'} Your pickup code is in the task screen.`,
       link: `/donor/listings/${listing.id}`,
     });
     if (!selfCollect) {
-      const volunteers = await tx.volunteerProfile.findMany({
-        where: {
-          approvalStatus: 'VERIFIED',
-          user: { active: true },
-          OR: [{ serviceArea: null }, { serviceArea: { equals: listing.area, mode: 'insensitive' } }],
-        },
-        select: { userId: true },
+      // Riders on duty, inside their working hours, and either riders of this donor / NGO or
+      // working near the pickup (their area within their work radius, or no area set)
+      const limit = await getNumber('VOLUNTEER_NO_SHOW_LIMIT', tx);
+      const candidates = await tx.volunteerProfile.findMany({
+        where: { approvalStatus: 'VERIFIED', onDuty: true, noShowCount: { lt: limit }, user: { active: true } },
+        select: { userId: true, serviceArea: true, workRadiusKm: true, availableFromHour: true, availableToHour: true, memberships: { where: { status: 'APPROVED', organisationId: { in: [listing.organisationId, request.ngoId] } }, select: { id: true } } },
+      });
+      const volunteers = candidates.filter((v) => {
+        if (!inWorkingHours(v)) return false;
+        if (v.memberships.length) return true;
+        const home = riderPoint(v);
+        if (!home) return !v.serviceArea || v.serviceArea.toLowerCase() === listing.area.toLowerCase();
+        const km = haversineKm(home.latitude, home.longitude, listing.latitude, listing.longitude);
+        return km === null ? v.serviceArea.toLowerCase() === listing.area.toLowerCase() : km <= v.workRadiusKm;
       });
       // Near-expiry food: the notice is marked urgent (same rule as the sweep's alert)
       const urgent = listing.safeUntil - now < (await getNumber('NEAR_EXPIRY_HOURS', tx)) * 3_600_000;

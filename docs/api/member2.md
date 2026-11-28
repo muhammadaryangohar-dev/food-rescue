@@ -45,19 +45,19 @@ How one run works:
 | GET | `/events/:id` | | Includes food plans and listings created |
 | POST | `/events` | `{ name, date, venue, expectedGuests, servingsPerGuest?, plans: [{ foodItemId, plannedServings }] }` | |
 | PATCH | `/events/:id` | Any of the fields above | Only while PLANNED. `plans` replaces the whole plan |
-| POST | `/events/:id/complete` | `{ prepared?: [{ foodItemId, preparedServings }] }` | PLANNED → COMPLETED, only after the event has started. `prepared` = what was actually cooked per dish |
-| POST | `/events/:id/leftovers` | `{ safetyConfirmed: true, prepared?: [...], leftovers: [{ categoryId, description, quantity, preparedAt?, safeUntil?, collectionDeadline?, handlingNotes?, dietaryInfo? }] }` | Each leftover becomes an EVENT listing in one transaction, then matching runs. `[]` means no leftovers. Total leftovers cannot exceed what was cooked (or planned, if cooked amounts weren't entered). Event → CONFIRMED |
+| POST | `/events/:id/complete` | (none) | PLANNED → COMPLETED, only after the event has started |
+| POST | `/events/:id/leftovers` | `{ safetyConfirmed: true, leftovers: [{ categoryId, description, quantity, preparedAt?, safeUntil?, collectionDeadline?, handlingNotes?, dietaryInfo? }] }` | Each leftover becomes an EVENT listing in one transaction, then matching runs. `[]` means no leftovers. Total leftovers cannot exceed the servings planned. Event → CONFIRMED |
 
 - `estimate`: `neededServings = ceil(guests × servingsPerGuest)`, `plannedServings`, `overPlanned`, and a `warning`.
 - Leftover defaults: prepared at the event time; safe for the category's default hours; collection closes 1 hour before safe-until.
-- **Marquee Prevented (no new database columns):** when a *future* event's food plan is first saved, each dish is written as a `DailyFoodRecord` on the event's date: `planned` = planned servings, `forecastShown` = the dish's share of the estimate. The cooked amount (`prepared`) comes with `/complete` or `/leftovers`, and the restaurant Prevented formula then applies. Once saved, the records don't change, and the event's date can no longer change (409). Each event returns `prevention`: `{ recorded, estimateShown, plannedAtEstimate, prepared, prevented, dishes }`. Limitation: one record per dish per day, so if one marquee holds two events on the same day, only the first counts.
+- **No Prevented counter for marquees (team decision, 2026-11-28):** marquees and marriage halls cook what the customer books per head, so the caterer does not decide the amount and there is nothing to prevent. Marquees take part through rescue only: confirmed leftovers become listings for NGOs. `estimate` is information only. Prevention (forecast, plan, Prevented) stays for restaurants.
 
 ## Impact (M9): `GET /impact/summary`
 
 Query: `days` (default 30), `scope=all|mine` (donors and NGOs get their own numbers), `interval=day|week`.
 
 Returns:
-- `totals`: `prevented` with `preventedBreakdown` (`restaurants`, `marquees`), `rescued` (OTP-verified deliveries only), `lost` with `lostBreakdown` (`lostInTransit`, `expiredUnclaimed`), `shortfallAtPickup` (donor handed over less than offered; shown separately, not counted as Lost), `listed`, `rescueRate`, `wasteRatio` (rescued restaurant food is subtracted from waste).
+- `totals`: `prevented` (restaurants only), `rescued` (OTP-verified deliveries only), `lost` with `lostBreakdown` (`lostInTransit`, `expiredUnclaimed`), `shortfallAtPickup` (donor handed over less than offered; shown separately, not counted as Lost), `listed`, `rescueRate`, `wasteRatio` (rescued restaurant food is subtracted from waste).
 - `trend`: one row per day or week with prevented, rescued, lost and waste ratio, ready for a Recharts line chart.
 - `topDonors` and `byNgoType`.
 

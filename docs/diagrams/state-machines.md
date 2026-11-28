@@ -66,4 +66,21 @@ stateDiagram-v2
         P_OPEN --> P_UPHELD : admin
         P_OPEN --> P_DISMISSED : admin
     }
+    state "Rider membership" as M {
+        [*] --> M_PENDING : rider applies (max 3)
+        M_PENDING --> M_APPROVED : organisation, CNIC checked
+        M_PENDING --> M_REJECTED : organisation (7-day cooldown)
+        M_PENDING --> M_EXPIRED : no answer in 7 days (sweep)
+        M_APPROVED --> M_SUSPENDED : organisation
+        M_SUSPENDED --> M_APPROVED : organisation reinstates
+        M_APPROVED --> M_REMOVED : organisation (cooldown)
+        M_SUSPENDED --> M_REMOVED : organisation (cooldown)
+        M_PENDING --> M_LEFT : rider withdraws
+        M_APPROVED --> M_LEFT : rider leaves
+        M_SUSPENDED --> M_LEFT : rider leaves (cooldown)
+        M_REJECTED --> M_PENDING : after cooldown
+        M_REMOVED --> M_PENDING : after cooldown
+        M_LEFT --> M_PENDING : applies again
+        M_EXPIRED --> M_PENDING : applies again
+    }
 ```

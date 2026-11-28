@@ -26,6 +26,7 @@ import { getNumber } from '../../lib/config.js';
 import { RELEASABLE, listingQuantity } from '../../lib/quantities.js';
 import { haversineKm } from '../../lib/haversine.js';
 import { findArea } from '../../lib/areas.js';
+import { addNoShow, inWorkingHours } from '../../lib/riders.js';
 import { pkTimeLabel } from '../../lib/time.js';
 import { releaseAllocationLocked } from './allocation.service.js';
 import { triggerMatching } from '../matching/matching.trigger.js';
@@ -42,6 +43,7 @@ const SYSTEM = null; // actorUserId for automatic transitions
 export async function hasOverdueRows(db = prisma, now = new Date()) {
   const t = now.toISOString();
   const soon = new Date(now.getTime() + (await getNumber('NEAR_EXPIRY_HOURS', db)) * 3_600_000).toISOString();
+  const appliedBefore = new Date(now.getTime() - (await getNumber('RIDER_APPLICATION_EXPIRY_DAYS', db)) * 86_400_000).toISOString();
   const [row] = await db.$queryRaw`
     SELECT (
       EXISTS (SELECT 1 FROM allocations WHERE status = 'PROPOSED' AND response_deadline < ${t}::timestamp)
@@ -51,23 +53,21 @@ export async function hasOverdueRows(db = prisma, now = new Date()) {
       OR EXISTS (SELECT 1 FROM surplus_listings WHERE status = 'OPEN' AND collection_deadline < ${t}::timestamp)
       OR EXISTS (SELECT 1 FROM ngo_requests WHERE status = 'OPEN' AND required_by < ${t}::timestamp)
       OR EXISTS (SELECT 1 FROM surplus_listings WHERE status = 'OPEN' AND near_expiry_alerted_at IS NULL AND safe_until < ${soon}::timestamp)
+      OR EXISTS (SELECT 1 FROM rider_memberships WHERE status = 'PENDING' AND applied_at < ${appliedBefore}::timestamp)
     ) AS overdue`;
   return row.overdue === true;
 }
 
-async function addNoShow(tx, volunteerId) {
-  if (!volunteerId) return;
-  await tx.volunteerProfile.update({ where: { id: volunteerId }, data: { noShowCount: { increment: 1 } } });
-}
 
-/** Volunteers who should hear about an urgent pickup in this listing's area. */
+/** Riders who should hear about an urgent pickup in this listing's area: on duty and inside their working hours. */
 async function nearbyVolunteerUserIds(tx, listing, radiusKm) {
   const limit = await getNumber('VOLUNTEER_NO_SHOW_LIMIT', tx);
   const volunteers = await tx.volunteerProfile.findMany({
-    where: { approvalStatus: 'VERIFIED', noShowCount: { lt: limit }, user: { active: true } },
-    select: { userId: true, serviceArea: true },
+    where: { approvalStatus: 'VERIFIED', onDuty: true, noShowCount: { lt: limit }, user: { active: true } },
+    select: { userId: true, serviceArea: true, availableFromHour: true, availableToHour: true },
   });
   return volunteers
+    .filter((v) => inWorkingHours(v))
     .filter((v) => {
       if (!v.serviceArea) return true; // works anywhere
       const area = findArea(v.serviceArea);
@@ -116,7 +116,7 @@ async function alertNearExpiry(tx, now) {
     if (waiting > 0) {
       await notifyUsers(tx, await nearbyVolunteerUserIds(tx, l, radiusKm), {
         type: 'URGENT_PICKUP',
-        message: `Urgent pickup: ${what} needs a volunteer now (collect by ${by}).`,
+        message: `Urgent pickup: ${what} needs a Food Rider now (collect by ${by}).`,
         link: '/volunteer/tasks',
       });
     }
@@ -128,7 +128,7 @@ async function alertNearExpiry(tx, now) {
 
 /** The real sweep. Caller MUST hold the allocation lock. Returns a summary. */
 export async function sweepLocked(tx, now = new Date()) {
-  const summary = { expiredOffers: 0, expiredAccepted: 0, releasedClaims: 0, failedDeliveries: 0, expiredListings: 0, expiredRequests: 0, nearExpiryAlerts: 0 };
+  const summary = { expiredOffers: 0, expiredAccepted: 0, releasedClaims: 0, failedDeliveries: 0, expiredListings: 0, expiredRequests: 0, nearExpiryAlerts: 0, expiredRiderApplications: 0 };
   // Fast path: one query, and most of the time nothing is overdue
   if (!(await hasOverdueRows(tx, now))) return { ...summary, foodReleased: false, total: 0 };
 
@@ -142,7 +142,7 @@ export async function sweepLocked(tx, now = new Date()) {
   // 2. Accepted food nobody collected in time
   const uncollected = await tx.allocation.findMany({ where: { status: 'ACCEPTED', pickupDeadline: { lt: now } }, include: { task: true } });
   for (const a of uncollected) {
-    if (a.task?.collectorType === 'VOLUNTEER' && a.task.status === 'CLAIMED') await addNoShow(tx, a.task.volunteerId);
+    if (a.task?.collectorType === 'VOLUNTEER' && a.task.status === 'CLAIMED') await addNoShow(tx, a.task.volunteerId, `You claimed task #${a.task.id} but the food was not collected before its pickup deadline`);
     await releaseAllocationLocked(tx, a, { to: 'EXPIRED', reason: 'Food was not collected before the pickup deadline' });
     summary.expiredAccepted++;
   }
@@ -154,10 +154,10 @@ export async function sweepLocked(tx, now = new Date()) {
   });
   for (const t of stuck) {
     await tx.rescueTask.update({ where: { id: t.id }, data: { status: 'OPEN', volunteerId: null, claimDeadline: null } });
-    await addNoShow(tx, t.volunteerId);
-    await recordTransition(tx, { entity: ENTITY.TASK, entityId: t.id, from: 'CLAIMED', to: 'OPEN', reason: 'Volunteer did not pick up in time; claim released', actorUserId: SYSTEM });
+    await addNoShow(tx, t.volunteerId, `You claimed task #${t.id} but did not pick it up in time`);
+    await recordTransition(tx, { entity: ENTITY.TASK, entityId: t.id, from: 'CLAIMED', to: 'OPEN', reason: 'Rider did not pick up in time; claim released', actorUserId: SYSTEM });
     await notifyUsers(tx, [t.volunteer?.userId], { type: 'CLAIM_RELEASED', message: `Your claim on task #${t.id} was released because the food was not picked up in time.`, link: `/volunteer/tasks/${t.id}` });
-    await notifyUsers(tx, await orgUserIds(tx, t.allocation.request.ngoId), { type: 'CLAIM_RELEASED', message: `The volunteer for task #${t.id} did not show up. The task is open again.`, link: `/ngo/tasks/${t.id}` });
+    await notifyUsers(tx, await orgUserIds(tx, t.allocation.request.ngoId), { type: 'CLAIM_RELEASED', message: `The rider for task #${t.id} did not show up. The task is open again.`, link: `/ngo/tasks/${t.id}` });
     summary.releasedClaims++;
   }
 
@@ -203,6 +203,19 @@ export async function sweepLocked(tx, now = new Date()) {
 
   // 7. Near-expiry alerts (after step 5, so only listings that are still open)
   summary.nearExpiryAlerts = await alertNearExpiry(tx, now);
+
+  // 8. Rider applications the organisation never answered
+  const appliedBefore = new Date(now.getTime() - (await getNumber('RIDER_APPLICATION_EXPIRY_DAYS', tx)) * 86_400_000);
+  const staleApplications = await tx.riderMembership.findMany({
+    where: { status: 'PENDING', appliedAt: { lt: appliedBefore } },
+    include: { volunteer: { select: { userId: true } }, organisation: { select: { name: true } } },
+  });
+  for (const m of staleApplications) {
+    await tx.riderMembership.update({ where: { id: m.id }, data: { status: 'EXPIRED', decidedAt: now } });
+    await recordTransition(tx, { entity: ENTITY.RIDER_MEMBERSHIP, entityId: m.id, from: 'PENDING', to: 'EXPIRED', reason: 'The organisation did not answer in time', actorUserId: SYSTEM });
+    await notifyUsers(tx, [m.volunteer.userId], { type: 'RIDER_APPLICATION', message: `Your application to ${m.organisation.name} expired without an answer. You can apply again or choose another organisation.`, link: '/rider/applications' });
+    summary.expiredRiderApplications++;
+  }
 
   // Near-expiry food is also a reason to run matching again: it should go first
   summary.foodReleased = summary.expiredOffers + summary.expiredAccepted + summary.failedDeliveries + summary.nearExpiryAlerts > 0;

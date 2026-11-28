@@ -161,12 +161,12 @@ describe('events API (/api/events)', () => {
     expect(twice.status).toBe(409);
   });
 
-  it('marquees earn Prevented: plan saved before the event, cooked amount entered after', async () => {
+  it('marquees have no Prevented counter (per-head booking); leftovers are capped at the planned servings', async () => {
     const created = await request(app)
       .post('/api/events')
       .set(auth(marquee))
       .send({
-        name: 'Prevention Walima',
+        name: 'Booked Walima',
         date: new Date(Date.now() + 2 * 60_000).toISOString(),
         venue: 'Serena Hotel, Hall C',
         expectedGuests: 300,
@@ -175,31 +175,27 @@ describe('events API (/api/events)', () => {
       });
     expect(created.status).toBe(201);
     const ev = created.body.event;
-    expect(ev.prevention).toMatchObject({ recorded: true, estimateShown: 300, plannedAtEstimate: 400, prepared: null, prevented: 0 });
+    expect(ev).not.toHaveProperty('prevention');
+    // No daily food records are written for marquee dishes
+    expect(await prisma.dailyFoodRecord.count({ where: { foodItemId: { in: [items[2].id, items[3].id] } } })).toBe(0);
 
-    // The plan is locked to its date for the counter
+    // The date can still change while the event is planned (e.g. the customer moves the booking)
     const moved = await request(app).patch(`/api/events/${ev.id}`).set(auth(marquee)).send({ date: new Date(Date.now() + 3 * DAY).toISOString() });
-    expect(moved.status).toBe(409);
+    expect(moved.status).toBe(200);
 
-    // The event happens (moved just into the past for the test), then the marquee enters what it cooked
+    // The event happens (moved just into the past for the test)
     await prisma.event.update({ where: { id: ev.id }, data: { date: new Date(Date.now() - 60_000) } });
-    const done = await request(app)
-      .post(`/api/events/${ev.id}/complete`)
-      .set(auth(marquee))
-      .send({ prepared: [{ foodItemId: items[2].id, preparedServings: 190 }, { foodItemId: items[3].id, preparedServings: 115 }] });
-    expect(done.status).toBe(200);
-    // dish 1: planned 250, estimate 188, cooked 190 -> min(60, 62) = 60; dish 2: planned 150, estimate 112, cooked 115 -> min(35, 38) = 35
-    expect(done.body.event.prevention).toMatchObject({ prepared: 305, prevented: 95 });
+    expect((await request(app).post(`/api/events/${ev.id}/complete`).set(auth(marquee))).status).toBe(200);
 
-    // Leftovers cannot be more than what was cooked
+    // Leftovers cannot be more than the 400 servings planned
     const tooMuch = await request(app)
       .post(`/api/events/${ev.id}/leftovers`)
       .set(auth(marquee))
-      .send({ safetyConfirmed: true, leftovers: [{ categoryId: items[2].categoryId, description: 'Too many leftovers', quantity: 400 }] });
+      .send({ safetyConfirmed: true, leftovers: [{ categoryId: items[2].categoryId, description: 'Too many leftovers', quantity: 401 }] });
     expect(tooMuch.status).toBe(400);
 
     const impact = await request(app).get('/api/impact/summary?days=7').set(auth(admin));
-    expect(impact.body.totals.preventedBreakdown.marquees).toBeGreaterThanOrEqual(95);
+    expect(impact.body.totals).not.toHaveProperty('preventedBreakdown');
   });
 
   it('cannot complete a future event, and restaurants cannot plan events', async () => {

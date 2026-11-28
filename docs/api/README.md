@@ -2,7 +2,7 @@
 
 Base URL (local): `http://localhost:5000/api`
 
-This file covers the Member 1 back-end: access, listings, requests, allocations, rescue, reports, notifications and admin. Matching, forecast, events, impact and fairness (Member 2) add their own sections here when they are built.
+This file covers the Member 1 back-end: access, listings, requests, allocations, rescue (including pooled and full-meal trips), Food Riders, reports, notifications and admin. **Member 2** (matching engine, forecast and prevention, events, impact, fairness) is documented in [member2.md](member2.md).
 
 ## Conventions
 
@@ -25,9 +25,9 @@ This file covers the Member 1 back-end: access, listings, requests, allocations,
 | 429 | `RATE_LIMITED` | Too many attempts (login: 10 failures per 15 min; codes: 20 per 10 min) |
 | 503 | `BUSY` | Server busy. Nothing was saved, so retry |
 
-- **Roles:** `DONOR` (with `donorType` `RESTAURANT` | `MARQUEE_CATERER`), `NGO`, `VOLUNTEER`, `ADMIN`. `MARQUEE_CATERER` covers marquees, caterers, banquet halls and hotels that cook for events.
+- **Roles:** `DONOR` (with `donorType` `RESTAURANT` | `MARQUEE_CATERER`), `NGO`, `VOLUNTEER`, `ADMIN`. `MARQUEE_CATERER` covers marquees, caterers, banquet halls and hotels that cook for events. `VOLUNTEER` is shown to users as **Food Rider** (see [Food Riders](#food-riders)); the role name in the API stays `VOLUNTEER`.
 - **Who donates:** only **licensed food businesses** (restaurants, and marquees / caterers). Each registers with its food licence (`licenceNumber`, `licenceAuthority`, `licenceExpiresOn`). **Households do not donate**: the front-end shows them the public [NGO directory](#ngo-directory-for-households) so they can contact an NGO directly.
-- **Verification:** new organisations and volunteers start as `PENDING`. Until an admin verifies them they get `403` on create-listing, create-request, claim and similar actions. A donor business whose licence has expired is treated as unverified until it renews. `user.verified` in `/auth/me` tells the front-end which state the user is in.
+- **Verification:** new organisations start as `PENDING` until an admin verifies them. **Food Riders are approved by the organisations they apply to** (after a CNIC check); the first approval makes the rider `VERIFIED`. An admin can also approve a rider, or block one everywhere (`REJECTED`). Until verified, users get `403` on create-listing, create-request, claim and similar actions. A donor business whose licence has expired is treated as unverified until it renews. `user.verified` in `/auth/me` tells the front-end which state the user is in.
 - **Privacy:** before acceptance, and again after the task ends, listings come back with `address: null`, coordinates rounded to about 1 km, and `locationHidden: true`.
 - **Expire-on-read:** any `GET` may expire overdue offers and listings first, and the server also checks once a minute. The front-end only needs to re-fetch.
 - **Times:** all timestamps are UTC (ISO strings). "A day" (licence expiry dates, an NGO's daily capacity) is a calendar day in **Pakistan time** (UTC+5).
@@ -73,13 +73,18 @@ Passwords need at least 8 characters, including a letter and a number. Register 
                     "showInDirectory": true, "contactPhone": "051-7654321", "contactEmail": "help@myngo.org",
                     "description": "Home for 120 children in G-8; accepts cooked meals" } }
 
-// Volunteer
-{ ..., "role": "VOLUNTEER", "volunteer": { "availability": "Evenings", "serviceArea": "G-8" } }
+// Food Rider (role VOLUNTEER)
+{ ..., "role": "VOLUNTEER", "phone": "0300-1234567",
+  "volunteer": { "cnic": "12345-1234567-1", "vehicleType": "MOTORBIKE", "maxServings": 40,
+                 "emergencyContactName": "Father", "emergencyContactPhone": "0300-7654321", "acceptConduct": true,
+                 "availability": "Evenings", "serviceArea": "G-8", "availableFromHour": 17, "availableToHour": 23, "workRadiusKm": 10 } }
 ```
 
 `donorType: "HOUSEHOLD"` is refused with `400` and a message that points to the NGO directory.
 
-`user` contains `id, name, email, phone, role, donorType, organisationId, active, organisation, volunteerProfile, verified`. It never contains the password hash.
+`user` contains `id, name, email, phone, role, donorType, organisationId, active, organisation, volunteerProfile, verified`. It never contains the password hash or the CNIC fingerprint.
+
+**Food Rider sign-up:** `cnic` (13 digits, dashes optional), `vehicleType` (`BICYCLE` | `MOTORBIKE` | `RICKSHAW` | `CAR`), `emergencyContactName`, `emergencyContactPhone` (not the rider's own number) and `acceptConduct: true` are required. `maxServings` defaults to the vehicle's usual load (bicycle 20, motorbike 40, rickshaw 120, car 150). Only a keyed fingerprint of the CNIC and its last 4 digits are stored; a second account with the same CNIC gets `409`. Riders change their details (not the CNIC) with `PATCH /auth/me { volunteer: {...} }`; changing the vehicle without `maxServings` resets the capacity to that vehicle's default.
 
 **Profile edits:** a donor business that changes `licenceNumber`, `licenceAuthority` or `licenceExpiresOn` goes back to `PENDING` until an admin checks the new licence. Donor businesses cannot set NGO fields (`ngoType`, `dailyCapacity`, `beneficiaries`, `serviceRadiusKm`, `description`, `showInDirectory`) and NGOs cannot set licence fields (`400`). An NGO joins or leaves the directory with `PATCH /auth/me { organisation: { showInDirectory: true | false } }`.
 
@@ -193,19 +198,21 @@ Task status: `OPEN` (waiting for a volunteer) → `CLAIMED` → `PICKED_UP` → 
 
 | Method | Path | Who | Body / notes |
 |---|---|---|---|
-| GET | `/tasks/available` | verified VOLUNTEER | open volunteer tasks, **most urgent first** (address hidden until claimed) |
-| GET | `/tasks/trips` | verified VOLUNTEER | **pooled trips**, see below |
-| POST | `/tasks/trips/:requestId/claim` | verified VOLUNTEER | `{ taskIds }` exactly as shown in the trip. Claims all of them at once, or none (`409` with `details: { code: "TRIP_CHANGED", unavailable }`) |
+| GET | `/tasks/available?all=` | verified VOLUNTEER | open tasks the rider can take, **most urgent first** (address hidden until claimed). Hides tasks reserved for other riders, from or to an organisation that suspended the rider, too big for the vehicle, and (unless `all=true`) outside the work radius. Own organisations' tasks have `fromYourOrganisation: true` |
+| GET | `/tasks/trips?all=` | verified VOLUNTEER | **pooled trips**, see below, with the same rules (the whole trip must fit the vehicle) |
+| POST | `/tasks/trips/:ngoId/claim` | verified VOLUNTEER | `{ taskIds }` exactly as shown in the trip (all must go to that NGO, max 10). Claims all of them at once, or none (`409` with `details: { code: "TRIP_CHANGED", unavailable }`) |
 | GET | `/tasks/trips/mine` | VOLUNTEER | my active trips with full stop details |
 | GET | `/tasks/mine?status=` | any | VOLUNTEER → claimed by me; NGO → its tasks; DONOR → tasks on its listings; ADMIN → all (e.g. `?status=LOCKED`) |
 | GET | `/tasks/:id` | involved parties, ADMIN; any volunteer while the task is OPEN | see the view below |
-| POST | `/tasks/:id/claim` | verified VOLUNTEER | race-safe: exactly one volunteer wins, the rest get `409` |
-| POST | `/tasks/:id/unclaim` | the claiming volunteer | task goes back to OPEN |
+| POST | `/tasks/:id/claim` | verified VOLUNTEER, on duty | race-safe: exactly one rider wins, the rest get `409`. See the [claim rules](#claim-rules) |
+| POST | `/tasks/:id/unclaim` | the claiming rider | task goes back to OPEN. Releasing in the last `RIDER_LATE_UNCLAIM_MINUTES` (10) of the claim counts as a **no-show**, if the rider had held the task at least that long (a short claim window is not the rider's fault) |
 | POST | `/tasks/:id/pickup` | collector | `{ code: "123456", quantity }`. `quantity` can be less than allocated (partial) |
 | POST | `/tasks/:id/deliver` | collector | `{ code, quantity }`. Only verified deliveries count as Rescued |
 | POST | `/tasks/:id/reject-quality` | receiving NGO, ADMIN | `{ reason }`, after pickup. The allocation becomes FAILED and all of it counts as lost |
+| GET | `/tasks/:id/rating` | parties of the delivery, ADMIN | `{ given, canRate, closesAt }` |
+| POST | `/tasks/:id/rating` | donor, NGO, rider of a DELIVERED rider task | `{ stars: 1-5, comment?, target? }`. Donor and NGO rate the rider; the rider rates `target: "DONOR"` or `"NGO"`. Once per direction (`409`), within `RIDER_RATING_WINDOW_HOURS` (48) of the delivery |
 
-The **collector** is the claiming volunteer, or the NGO's own staff when `selfCollect` was true.
+The **collector** is the claiming rider, or the NGO's own staff when `selfCollect` was true.
 
 The task view includes:
 - `yourRole`: `DONOR`, `NGO`, `COLLECTOR`, `ADMIN` or `null`
@@ -216,24 +223,75 @@ The task view includes:
 - `distanceKm`: donor to NGO
 - `handovers`
 
-### Pooled trips (one volunteer, several donors, one NGO)
+### Pooled trips (one rider, several donors, one NGO)
 
-When the matching engine pools several donors to fill one request, each donor's food is its own task. A trip groups the open volunteer tasks for the same request so one volunteer can collect them in one run. It is derived, not stored.
+When the matching engine pools several donors, each donor's food is its own task. A trip groups the open volunteer tasks going to the **same NGO**, so one volunteer collects them in one run. It is derived, not stored.
+
+Because trips are grouped by NGO (not by request), one trip can bring an NGO a **full meal**: when its rice, kabab and naan requests are filled by different kitchens, they become one trip with `fullMeal: true`. A pool for a single request is a trip with one category. More than 10 tasks for one NGO are split into several trips (most urgent first).
 
 ```jsonc
-{ "requestId": 4, "ngo": { "id": 9, "name": "Rizq", "area": "F-8" }, "taskIds": [12, 13],
-  "totalServings": 80, "totalKm": 2.9, "totalMinutes": 7, "nearExpiry": false,
+{ "ngoId": 9, "ngo": { "id": 9, "name": "Chhipa Welfare Association Islamabad", "area": "I-9" },
+  "requestIds": [21, 20, 22], "categories": ["Bread and bakery", "Barbecue and kababs", "Rice and biryani"], "fullMeal": true,
+  "requests": [{ "requestId": 21, "category": "Bread and bakery", "servings": 40 }, …],
+  "taskIds": [30, 28, 29], "totalServings": 85, "totalKm": 10.8, "totalMinutes": 26, "nearExpiry": false,
   "stops": [
-    { "order": 1, "type": "PICKUP", "taskId": 12, "donorName": "Savour Foods", "area": "Blue Area", "servings": 50, "collectBy": "…", "legKm": 0, "hoursLeft": 4.9, "nearExpiry": false },
-    { "order": 2, "type": "PICKUP", "taskId": 13, "donorName": "Kabul Restaurant", "area": "F-7", "servings": 30, "collectBy": "…", "legKm": 1.6, … },
-    { "order": 3, "type": "DROPOFF", "ngoName": "Rizq", "area": "F-8", "legKm": 1.3 } ] }
+    { "order": 1, "type": "PICKUP", "taskId": 30, "donorName": "Tandoori Restaurant", "area": "Blue Area", "servings": 40, "category": "Bread and bakery", "collectBy": "…", "legKm": 0, "hoursLeft": 22.9, "nearExpiry": false },
+    { "order": 2, "type": "PICKUP", "taskId": 28, "donorName": "Karachi Naseeb Biryani", "area": "G-9", "servings": 20, "category": "Rice and biryani", … },
+    { "order": 3, "type": "PICKUP", "taskId": 29, "donorName": "Habibi Restaurant I-8", "area": "I-8", "servings": 25, "category": "Barbecue and kababs", … },
+    { "order": 4, "type": "DROPOFF", "ngoName": "Chhipa Welfare Association Islamabad", "area": "I-9", "legKm": 2.4 } ] }
 ```
 
+- `/tasks/trips/mine` returns the same `ngoId`, `requestIds`, `categories`, `fullMeal` and `taskIds`, with full stop details.
 - The route starts at the pickup farthest from the NGO, then always goes to the nearest next pickup, and ends at the NGO.
 - Before claiming, stops show the area only. After claiming, `/tasks/trips/mine` gives each stop's full task view (address, contacts, codes for the right roles).
 - Each later stop gets the travel time to reach it added to its claim window. Every pickup and delivery is still verified with its own codes.
 
 Codes expire at the food's `safeUntil` time (`410`). Five wrong codes lock the task (`423`). Repeating a successful pickup or delivery returns `alreadyRecorded: true`, so the endpoints are idempotent.
+
+## Food Riders
+
+Food Riders (role `VOLUNTEER`) carry the food. They are registered team members: they apply to **up to 3 organisations** (NGOs, restaurants, marquees), which check their CNIC in person and approve them.
+
+| Method | Path | Who | Body / notes |
+|---|---|---|---|
+| GET | `/riders/organisations?type=&area=` | VOLUNTEER, ADMIN | verified organisations (licence valid) a rider can apply to |
+| GET | `/riders/applications` | VOLUNTEER | own applications and memberships, with `canApplyAgainFrom` |
+| POST | `/riders/applications` | VOLUNTEER | `{ organisationId, note? }`. `409` when already a member, at the limit (`TOO_MANY_ORGANISATIONS`), during a cooldown (`REAPPLY_COOLDOWN`), or if the organisation cannot act |
+| POST | `/riders/applications/:id/leave` | VOLUNTEER | withdraw or leave (frees a place). Leaving while suspended keeps a cooldown |
+| PATCH | `/riders/me/duty` | VOLUNTEER | `{ onDuty }`. Only on-duty riders can claim and get task alerts |
+| GET | `/riders/me/record` | VOLUNTEER | own record (see below) |
+| GET | `/riders/organisation?status=PENDING,APPROVED` | NGO, DONOR | the organisation's riders and applications: name, phone, CNIC last 4, vehicle, capacity, hours, on duty, record. The **emergency contact** is shown only for approved or suspended riders |
+| PATCH | `/riders/organisation/:id` | NGO, DONOR | `{ action, reason?, cnicChecked? }`. `APPROVE` needs `cnicChecked: true` and a verified organisation; `REJECT`, `SUSPEND` and `REMOVE` need a `reason`; `REINSTATE` lifts a suspension |
+| GET | `/riders/organisation/rating` | NGO, DONOR | how riders rate the organisation: `asDonor`, `asNgo`, recent comments |
+| GET | `/riders/organisations/:id/rating` | ADMIN | the same for any organisation |
+| GET | `/riders/:id/record` | the rider, ADMIN, an organisation the rider applied to | record of one rider (`id` = volunteer profile id) |
+
+Membership states: `PENDING` → `APPROVED` | `REJECTED` (7-day cooldown); `APPROVED` ⇄ `SUSPENDED`; `APPROVED` | `SUSPENDED` → `REMOVED` (cooldown); any active state → `LEFT`; `PENDING` → `EXPIRED` after `RIDER_APPLICATION_EXPIRY_DAYS` (7, done by the sweep). `PENDING`, `APPROVED` and `SUSPENDED` use one of the 3 places. Every change writes `status_history` (entity `RIDER_MEMBERSHIP`) and notifies the other side (`RIDER_APPLICATION`). The account status follows the memberships: the first approval makes the rider `VERIFIED`, and losing the last approved membership makes them `PENDING` again (also for a rider an admin had approved; the admin can approve again). An admin block (`REJECTED`) never changes automatically.
+
+### Claim rules
+
+1. **Approved** (an organisation approved the rider, or an admin did) and **not blocked** by an admin.
+2. Has accepted the **code of conduct** and is **on duty**.
+3. Fewer than `VOLUNTEER_NO_SHOW_LIMIT` (3) no-shows.
+4. At most `RIDER_MAX_ACTIVE_TASKS` (2) single tasks at once; a **pooled trip** needs no other active task.
+5. The task (or the whole trip) fits the **vehicle** (`maxServings`): otherwise `409 OVER_CAPACITY`.
+6. **Not suspended** by the donor or the NGO of the task (`403`). A suspension is per organisation; an admin block works everywhere.
+7. **Priority:** for `RIDER_PRIORITY_MINUTES` (15) after a task appears it is reserved for riders of its donor or NGO, but only if one of them could take it right now: on duty, under the active-task limit and with a vehicle big enough (`409 RESERVED_FOR_ORG_RIDERS` with `availableAt`). Near-expiry food is never held back.
+
+New-task and urgent-pickup notices go only to riders who are on duty, inside their working hours (`availableFromHour`-`availableToHour`, Pakistan time; none = any time) and either ride for that donor / NGO or work within their radius.
+
+### Accountability
+
+| What | How |
+|---|---|
+| Proof of handover | Pickup code from the donor and delivery code from the NGO, in person |
+| No-shows | Claim not picked up in time, food not collected by the pickup deadline, a late release, or an upheld `NO_SHOW` report. 1 = `RIDER_WARNING`, 2 = final warning, 3 = `RIDER_SUSPENDED` (no more claims; the rider's organisations are told; an admin resets with `resetNoShows`) |
+| Ratings | Donor and NGO rate the rider after each delivery. The average shows from `RIDER_MIN_RATINGS` (5) ratings; when it first drops below `RIDER_LOW_RATING` (3) the rider and their organisations get a warning |
+| Record | `deliveries, servingsDelivered, onTimeRate, lateDeliveries, qualityRejections, lostInTransit, noShows, warning (NONE / WARNING / FINAL_WARNING / SUSPENDED), reliability, ratings { count, average, shownFrom }, badges`, plus vehicle, on duty and organisations |
+| Badges | `FIRST_RESCUE`, `TEN_RESCUES`, `FIFTY_RESCUES`, `FIVE_HUNDRED_SERVINGS`, `ALWAYS_ON_TIME` (10+ deliveries, no late ones, no no-shows), `TOP_RATED` (average 4.5+) |
+| Audit | Every claim, release, handover and membership change is in `status_history` |
+
+Not included on purpose: live GPS tracking, SMS phone checks, payments, and CNIC photo uploads (the organisation sees the real card in person).
 
 ## Reports (M11)
 
@@ -272,9 +330,9 @@ Poll these endpoints, for example every 20 to 30 seconds.
 
 | Method | Path | Body / notes |
 |---|---|---|
-| GET | `/admin/verifications?status=PENDING` | `{ organisations, volunteers }`. Donor businesses include their licence fields and `licenceExpired` |
+| GET | `/admin/verifications?status=PENDING` | `{ organisations, volunteers }`. Donor businesses include their licence fields and `licenceExpired`. Pending riders are normally approved by the organisations they apply to |
 | PATCH | `/admin/organisations/:id/verification` | `{ status: VERIFIED\|REJECTED\|PENDING }`. Approving a donor business with an expired licence returns `400` |
-| PATCH | `/admin/volunteers/:id/verification` | same, plus `resetNoShows?` |
+| PATCH | `/admin/volunteers/:id/verification` | same, plus `resetNoShows?`. `REJECTED` **blocks the rider everywhere**, even if organisations approved them |
 | GET | `/admin/users?role=&active=` | |
 | PATCH | `/admin/users/:id/active` | `{ active: false }` deactivates the user; they are blocked on their next request |
 | GET | `/admin/config` | `{ config: [{ key, value, default, description, updatedBy, updatedAt }] }` |
@@ -298,26 +356,34 @@ Poll these endpoints, for example every 20 to 30 seconds.
 | `OTP_MAX_ATTEMPTS` | 5 | wrong codes allowed before the task locks |
 | `MIN_ALLOCATION_SERVINGS` | 5 | smallest allocation |
 | `SWEEP_MIN_INTERVAL_SECONDS` | 15 | expire-on-read throttle |
-| `VOLUNTEER_NO_SHOW_LIMIT` | 3 | no-shows allowed before a volunteer cannot claim |
+| `VOLUNTEER_NO_SHOW_LIMIT` | 3 | no-shows allowed before a rider cannot claim |
+| `RIDER_MAX_ORGANISATIONS` | 3 | organisations a rider can apply to or belong to at once |
+| `RIDER_PRIORITY_MINUTES` | 15 | a new task is reserved for riders of its donor / NGO (if one is on duty) |
+| `RIDER_MAX_ACTIVE_TASKS` | 2 | single tasks a rider can hold at once |
+| `RIDER_LATE_UNCLAIM_MINUTES` | 10 | releasing this close to the claim deadline counts as a no-show |
+| `RIDER_APPLICATION_EXPIRY_DAYS`, `RIDER_REAPPLY_DAYS` | 7, 7 | unanswered applications expire; cooldown after a rejection or removal |
+| `RIDER_RATING_WINDOW_HOURS` | 48 | time to rate a delivery |
+| `RIDER_MIN_RATINGS`, `RIDER_LOW_RATING` | 5, 3 | ratings needed before an average is shown; warning line |
 | `NEAR_EXPIRY_HOURS`, `NEAR_EXPIRY_RADIUS_KM` | 2, 5 | near-expiry alert and `nearExpiry` flag; also the matching engine |
 | `AVERAGE_SPEED_KMH` | 25 | pooled-trip time estimates; also the matching engine |
 | `WEIGHT_*` | 30/25/20/15/10 | matching engine (Member 2) |
 
 ## Demo data and accounts (after `npm run seed` or `npm run demo:reset -- --yes`)
 
-The seed fills the database with a realistic Islamabad dataset:
-- 35 restaurants (33 verified; 2 pending, one of them, Cafe Aylanto, with an **expired licence** so the admin cannot approve it), including 14th Street Pizza (Bahria Town) and Hot & Chilli (DHA)
+The seed fills the database with a realistic Islamabad and Rawalpindi dataset:
+- 40 restaurants: **35 desi restaurants** (20 in Islamabad, 15 in Rawalpindi: Saddar, Kartarpura, Satellite Town, Stadium Road, PWD, Bahria Town) plus 4 bakeries and KFC. 38 verified; 2 pending, one of them, Haleem Ghar, with an **expired licence** so the admin cannot approve it
 - 27 marquees / caterers (24 verified): hotels and venues, real marquees in **E-11** (Monal, Aura Grande, Taj, Margalla Grande, Paradise), on the **Islamabad Expressway** (Fortress, Empire, Montreal, Royal) and in **Bahria Town** (Rubaish), plus generic invented names in Bahria Town, Bahria Enclave, **DHA Phase 2**, G-13 and I-9
 - every donor business has a fictional food licence (`IFA-DEMO-R001`... for restaurants, `IFA-DEMO-M001`... for marquees / caterers), valid for a year
 - 27 NGOs (25 verified) with a type and beneficiaries (food kitchens, shelters, orphanages, old-age homes), covering the sectors plus Bahria, DHA and the Expressway; 22 of the verified ones opted in to the public NGO directory (Akhuwat, Red Crescent and Barkat Street Kitchen did not, to show the opt-in rule), each with a fictional public contact number
-- 15 volunteers (no household accounts: households use the NGO directory), including E-11, Bahria Town and DHA
-- 14 food categories: cooked meals, rice and biryani, bread and bakery, dairy, fruit and vegetables, sweets and desserts, packaged food, fast food, barbecue and kababs, lentils and vegetable dishes, pizza and pasta, salads and raita, breakfast items, drinks and juices
-- menus: every restaurant has 4 to 5 items for its style; every marquee / caterer has a 9-item wedding menu (biryani, qorma, tikka and kababs, naan, sabzi, salad and raita, zarda and kheer, fruit, drinks)
-- 4 weeks of restaurant food records (about 4,200 rows)
-- 14 events (5 finished, 1 confirmed, 8 upcoming) at hotels and marquees in E-11, on the Expressway, in Bahria Town, DHA and Shakarparian; two DHA events that finished today have their leftovers listed as event listings
-- 5 ready-to-claim **pooled trips** (`GET /api/tasks/trips`), every offer already accepted: Rizq (Savour Foods + Kabul Restaurant, 80 servings), Edhi (Usmania + Bundu Khan + Des Pardes, 85), SOS Children's Village (Tehzeeb + Rahat Bakers, 60), DHA Welfare Dastarkhwan (two DHA event leftovers, 50), Akhuwat (KFC + Bravo Foods, 30)
+- 25 **Food Riders** (no household accounts: households use the NGO directory) in Islamabad and Rawalpindi, with vehicles from bicycles to cars, working hours, fake CNICs (starting 99999) and emergency contacts. 22 are verified, each riding for 1 to 3 organisations (47 approved memberships, including marquee riders in E-11, DHA, Bahria and on the Expressway); 4 pending applications (Saim Javed to Savour Foods and Edhi, Ibrahim Malik to Dilli Darwaza, Alishba Noor to Akhuwat); Alishba was rejected by Rizq (cooldown); Danish Raza is **suspended** by Cheema & Chattha but still rides for SOS Village; Kiran Shah is **blocked** by an admin; Zain Ul Abideen is on a final warning (2 no-shows)
+- about 100 ratings from the past deliveries (Sana Javaid has the Top rated badge)
+- 14 food categories: cooked meals, rice and biryani, bread and bakery, dairy, fruit and vegetables, sweets and desserts, packaged food, fast food, barbecue and kababs, lentils and vegetable dishes, nihari and haleem (id 11, renamed from "Pizza and pasta" because all restaurants are desi), salads and raita, breakfast items, drinks and juices
+- menus: every restaurant has 4 to 5 items for its style (desi, biryani and pulao, BBQ and karahi, nashta and nihari, Afghani, bakery, fast food); every marquee / caterer has a 9-item wedding menu (biryani, qorma, tikka and kababs, naan, sabzi, salad and raita, zarda and kheer, fruit, drinks)
+- 44 days of restaurant food records (about 7,300 rows). The last 30 days also store the **forecast that was shown** (`forecastShown`, Member 2's weekday formula over the earlier records), so the impact chart has a Prevented value from its first day. A restaurant cooks what it planned unless it gets a HIGH surplus warning (plan 20%+ above the forecast) and follows it (7 times in 10); only those days earn Prevented credit (about 1,300 records, roughly 4 to 5% of planned food)
+- 16 events (7 finished, 1 confirmed, 8 upcoming) at hotels and marquees in E-11, on the Expressway, in Bahria Town, DHA and Shakarparian; four events that finished today (two in DHA, two weddings in E-11) have their leftovers listed as event listings
+- 7 ready-to-claim **pooled trips** (`GET /api/tasks/trips`), every offer already accepted, each with different dishes from different kitchens: Rizq (Savour pulao + Kabul Kabuli pulao + Student Biryani, 80 servings), Edhi (Usmania karahi + Bundu Khan tikka + Des Pardes daal chawal, 85), SOS Children's Village (Tehzeeb + Rahat Bakers, 60), Akhuwat (Karachi Naseeb biryani in Islamabad + Savour pulao kabab in Rawalpindi, 30), and two **marquee pools**: DHA Welfare Dastarkhwan (two DHA event leftovers, 50) and Saylani (two E-11 weddings tonight, Margalla Grande biryani + Monal Marquee pulao, 150), plus one **full-meal trip**: Chhipa I-9 shelter (Karachi Naseeb biryani + Habibi tikka and kababs + Tandoori naan: 3 categories, 3 requests, 85 servings)
 - 2 weeks of past rescues (30 delivered, 3 failed, 2 expired)
-- 18 open listings (one near expiry; including Bahria Town, DHA and 2 event listings) and 12 open NGO requests
+- 22 open listings (one near expiry; including Rawalpindi, Bahria Town, DHA and 4 event listings) and 14 open NGO requests
 
 > **Academic demo data.** Organisation names are real Islamabad restaurants, hotels and NGOs, used only to make this university project demo realistic. None of them is affiliated with FoodRescue, and every listing, request and rescue is simulated. Locations are approximate (sector or market level). A few organisations have generic invented names (marked in the seed file) placed in real areas. All people, licence numbers and phone numbers (including the NGO numbers in the directory) are fictional, not the real organisations' details. The full list is in `backend/prisma/seed-data/islamabad.js`.
 
@@ -332,8 +398,8 @@ Every account uses the password `Password123`.
 | ngo@foodrescue.test | NGO (verified) | Rizq |
 | ngo2@foodrescue.test | NGO (verified) | Robin Hood Army Islamabad |
 | ngo-pending@foodrescue.test | NGO (pending) | Al-Khidmat Foundation Islamabad |
-| volunteer@foodrescue.test | VOLUNTEER (approved, any area) | Hassan Raza |
-| volunteer2@foodrescue.test | VOLUNTEER (approved, F-7) | Areeba Khan |
-| volunteer-pending@foodrescue.test | VOLUNTEER (pending) | Saim Javed |
+| volunteer@foodrescue.test | Food Rider (car, 200 servings, any area, on duty) for Rizq, Savour Foods and Edhi | Hassan Raza |
+| volunteer2@foodrescue.test | Food Rider (rickshaw, 120, F-7, on duty) for Robin Hood Army and Kabul Restaurant | Areeba Khan |
+| volunteer-pending@foodrescue.test | Food Rider, pending: applied to Savour Foods (`restaurant@`) and Edhi | Saim Javed |
 
-Every other organisation and volunteer also has a login, `<slug>@foodrescue.test`, for example `kabul-restaurant@`, `edhi-foundation@`, `islamabad-club@` or `maryam-tahir@`. Run `GET /admin/users` to see them all.
+Every other organisation and rider also has a login, `<slug>@foodrescue.test`, for example `kabul-restaurant@`, `edhi-foundation@`, `islamabad-club@` or `maryam-tahir@`. Run `GET /admin/users` to see them all.

@@ -145,7 +145,7 @@ export async function listListings(user, query) {
   } else if (user.role === 'NGO' || user.role === 'ADMIN') {
     where.status = query.status || 'OPEN';
   } else {
-    throw forbidden('Volunteers see food through rescue tasks');
+    throw forbidden('Food Riders see food through rescue tasks');
   }
 
   const listings = await prisma.surplusListing.findMany({ where, include: LISTING_INCLUDE, orderBy: [{ status: 'asc' }, { safeUntil: 'asc' }], take: 200 });

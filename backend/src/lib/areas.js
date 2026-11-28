@@ -1,4 +1,4 @@
-// Islamabad areas for the manual area fallback (FR7, NFR9): "Users set locations by
+// Islamabad and Rawalpindi areas for the manual area fallback (FR7, NFR9): "Users set locations by
 // choosing a point on a map, with manual area selection as a fallback."
 // If the map does not load, the user picks an area from this list and the server
 // fills in the area's approximate centre, so distance checks still work.
@@ -43,6 +43,13 @@ export const ISLAMABAD_AREAS = [
   { name: 'Islamabad Expressway', latitude: 33.6250, longitude: 73.1230 },
   { name: 'Bahria Town Phase 7', latitude: 33.5255, longitude: 73.0985 },
   { name: 'Bahria Enclave', latitude: 33.7010, longitude: 73.1870 },
+  // Rawalpindi (twin city; restaurants there donate to the same NGOs)
+  { name: 'Saddar, Rawalpindi', latitude: 33.5975, longitude: 73.0480 },
+  { name: 'Kartarpura, Rawalpindi', latitude: 33.6160, longitude: 73.0620 },
+  { name: 'Satellite Town, Rawalpindi', latitude: 33.6390, longitude: 73.0700 },
+  { name: 'Stadium Road, Rawalpindi', latitude: 33.6510, longitude: 73.0770 },
+  { name: 'PWD, Rawalpindi', latitude: 33.5715, longitude: 73.1460 },
+  { name: 'Bahria Town Phase 4', latitude: 33.5330, longitude: 73.1060 },
 ];
 
 const byName = new Map(ISLAMABAD_AREAS.map((a) => [a.name.toLowerCase(), a]));

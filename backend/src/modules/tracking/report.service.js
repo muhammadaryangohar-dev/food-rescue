@@ -7,6 +7,7 @@ import { notifyUsers, adminUserIds, orgUserIds, listingDonorUserIds } from '../.
 import { badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
 import { canViewAllocation } from '../allocations/allocation.query.js';
 import { triggerMatching } from '../matching/matching.trigger.js';
+import { addNoShow } from '../../lib/riders.js';
 
 const ALLOC_FOR_ACCESS = {
   listing: { include: { event: { select: { organisationId: true } } } },
@@ -75,7 +76,7 @@ export async function resolveReport(admin, id, { status, resolutionNote, reverse
       reversed = true;
     }
     if (status === 'UPHELD' && report.type === 'NO_SHOW' && a.task?.volunteerId) {
-      await tx.volunteerProfile.update({ where: { id: a.task.volunteerId }, data: { noShowCount: { increment: 1 } } });
+      await addNoShow(tx, a.task.volunteerId, `An upheld report says you did not show up for task #${a.task.id}`);
     }
 
     await notifyUsers(tx, [report.reporterId, ...(await orgUserIds(tx, a.request.ngoId)), ...(await listingDonorUserIds(tx, a.listing)), a.task?.volunteer?.userId], {

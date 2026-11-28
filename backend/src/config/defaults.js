@@ -11,6 +11,17 @@ export const CONFIG_DEFAULTS = {
   SWEEP_MIN_INTERVAL_SECONDS: { value: '15', description: 'Minimum seconds between expire-on-read checks' },
   VOLUNTEER_NO_SHOW_LIMIT: { value: '3', description: 'No-shows after which a volunteer can no longer claim tasks' },
 
+  // ---- Food Riders (Member 1)
+  RIDER_MAX_ORGANISATIONS: { value: '3', description: 'Organisations a rider can apply to or belong to at once' },
+  RIDER_PRIORITY_MINUTES: { value: '15', description: "Minutes a new task is reserved for riders of its donor or NGO (if one of them is on duty)" },
+  RIDER_MAX_ACTIVE_TASKS: { value: '2', description: 'Single tasks a rider can hold at once (a pooled trip needs no other active task)' },
+  RIDER_LATE_UNCLAIM_MINUTES: { value: '10', description: 'Releasing a task this close to the claim deadline counts as a no-show' },
+  RIDER_APPLICATION_EXPIRY_DAYS: { value: '7', description: 'Days an organisation has to answer a rider application before it expires' },
+  RIDER_REAPPLY_DAYS: { value: '7', description: 'Days a rider must wait after a rejection or removal before applying to the same organisation again' },
+  RIDER_RATING_WINDOW_HOURS: { value: '48', description: 'Hours after a delivery during which it can be rated' },
+  RIDER_MIN_RATINGS: { value: '5', description: 'Ratings needed before an average rating is shown' },
+  RIDER_LOW_RATING: { value: '3', description: 'An average below this sends the rider a warning' },
+
   // ---- Matching (Member 2 reads these)
   NEAR_EXPIRY_HOURS: { value: '2', description: 'Below this many hours to safe-until, the near-expiry rule applies' },
   NEAR_EXPIRY_RADIUS_KM: { value: '5', description: 'Max distance for near-expiry food' },

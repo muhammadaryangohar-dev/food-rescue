@@ -5,7 +5,12 @@ The source of truth is `backend/prisma/schema.prisma`. The diagram below is writ
 ```mermaid
 erDiagram
     Organisation ||--o{ User : "staff"
-    User ||--o| VolunteerProfile : "volunteer"
+    User ||--o| VolunteerProfile : "Food Rider"
+    VolunteerProfile ||--o{ RiderMembership : "applies (max 3 active)"
+    Organisation ||--o{ RiderMembership : "approves riders"
+    RescueTask ||--o{ RiderRating : "rated after delivery"
+    VolunteerProfile ||--o{ RiderRating : ""
+    Organisation ||--o{ RiderRating : "donor / NGO side"
 
     Organisation ||--o{ FoodItem : "menu items"
     FoodCategory ||--o{ FoodItem : ""
@@ -37,6 +42,32 @@ erDiagram
     User |o--o{ StatusHistory : "actor (null = system)"
     User |o--o{ SystemConfig : "last updated by"
 
+    VolunteerProfile {
+        int id PK
+        enum approval_status "PENDING | VERIFIED | REJECTED (admin block)"
+        string cnic_hash "unique keyed fingerprint, never sent out"
+        string cnic_last4
+        enum vehicle_type "BICYCLE | MOTORBIKE | RICKSHAW | CAR"
+        int max_servings "> 0"
+        bool on_duty
+        int available_from_hour "0-23, with available_to_hour"
+        float work_radius_km "> 0"
+        int no_show_count ">= 0"
+    }
+    RiderMembership {
+        int id PK
+        int volunteer_id FK
+        int organisation_id FK "unique with volunteer_id"
+        enum status "PENDING | APPROVED | REJECTED | SUSPENDED | REMOVED | LEFT | EXPIRED"
+        datetime cnic_checked_at "required when APPROVED"
+        datetime cooldown_until
+    }
+    RiderRating {
+        int id PK
+        int task_id FK "unique with direction"
+        enum direction "DONOR_TO_RIDER | NGO_TO_RIDER | RIDER_TO_DONOR | RIDER_TO_NGO"
+        int stars "1-5"
+    }
     SurplusListing {
         int id PK
         enum source_type "RESTAURANT | EVENT"

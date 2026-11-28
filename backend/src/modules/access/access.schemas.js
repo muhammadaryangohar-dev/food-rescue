@@ -37,6 +37,39 @@ const donorOrganisation = organisation.extend(licence);
 
 export const NGO_TYPES = ['FOOD_KITCHEN', 'ORPHANAGE', 'OLD_AGE_HOME', 'SHELTER', 'OTHER'];
 
+// ---- Food Rider details (role VOLUNTEER)
+const hour = z.number().int().min(0, 'Hours are 0 to 23').max(23, 'Hours are 0 to 23');
+const riderFields = {
+  availability: z.string().trim().max(200).optional(),
+  serviceArea: z.string().trim().max(100).optional(),
+  vehicleType: z.enum(['BICYCLE', 'MOTORBIKE', 'RICKSHAW', 'CAR'], { errorMap: () => ({ message: 'Choose bicycle, motorbike, rickshaw or car' }) }),
+  maxServings: z.number().int().min(1).max(500, 'At most 500 servings').optional(),
+  emergencyContactName: z.string().trim().min(2, 'Emergency contact name is required').max(100),
+  emergencyContactPhone: phone,
+  availableFromHour: hour.optional(),
+  availableToHour: hour.optional(),
+  workRadiusKm: z.number().min(1, 'At least 1 km').max(50, 'At most 50 km').optional(),
+};
+// Both hours or neither; null for both clears them (works any time)
+const bothHoursOrNone = (v, ctx) => {
+  const given = (h) => h !== undefined && h !== null;
+  if (given(v.availableFromHour) !== given(v.availableToHour) || (v.availableFromHour === null) !== (v.availableToHour === null)) {
+    ctx.addIssue({ code: 'custom', path: ['availableToHour'], message: 'Give both the start and the end hour, or neither' });
+  }
+};
+const riderSignup = z
+  .object({
+    ...riderFields,
+    cnic: z.string().trim().regex(/^[0-9]{5}-?[0-9]{7}-?[0-9]$/, 'Enter the 13-digit CNIC, e.g. 12345-1234567-1'),
+    acceptConduct: z.literal(true, { errorMap: () => ({ message: 'You must accept the Food Rider code of conduct' }) }),
+  })
+  .superRefine(bothHoursOrNone);
+const riderUpdate = z
+  .object({ ...riderFields, availableFromHour: hour.nullable(), availableToHour: hour.nullable(), acceptConduct: z.literal(true).optional() })
+  .partial()
+  .strict()
+  .superRefine(bothHoursOrNone);
+
 // Servings per person per day that still count as believable (breakfast, lunch, dinner)
 export const MAX_SERVINGS_PER_BENEFICIARY = 3;
 
@@ -90,13 +123,8 @@ export const registerSchema = z.discriminatedUnion('role', [
   }),
   z.object({
     ...base,
-    role: z.literal('VOLUNTEER'),
-    volunteer: z
-      .object({
-        availability: z.string().trim().max(200).optional(),
-        serviceArea: z.string().trim().max(100).optional(),
-      })
-      .optional(),
+    role: z.literal('VOLUNTEER'), // shown to users as "Food Rider"
+    volunteer: riderSignup,
   }),
 ]).superRefine((data, ctx) => {
   const expires = data.organisation?.licenceExpiresOn;
@@ -131,7 +159,7 @@ export const updateMeSchema = z
       })
       .partial()
       .optional(),
-    volunteer: z.object({ availability: z.string().trim().max(200).optional(), serviceArea: z.string().trim().max(100).optional() }).optional(),
+    volunteer: riderUpdate.optional(),
   })
   .strict();
 

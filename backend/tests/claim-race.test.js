@@ -9,7 +9,7 @@ beforeAll(async () => {
   const passwordHash = await bcrypt.hash('Password123', 4);
   for (let i = 1; i <= 6; i++) {
     await prisma.user.create({
-      data: { email: `racer${i}@test.local`, name: `Racer ${i}`, role: 'VOLUNTEER', passwordHash, volunteerProfile: { create: { approvalStatus: 'VERIFIED' } } },
+      data: { email: `racer${i}@test.local`, name: `Racer ${i}`, role: 'VOLUNTEER', passwordHash, volunteerProfile: { create: { approvalStatus: 'VERIFIED', onDuty: true, conductAcceptedAt: new Date() } } },
     });
   }
 });

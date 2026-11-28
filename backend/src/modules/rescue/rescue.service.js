@@ -18,6 +18,8 @@ import { sweepLocked } from '../allocations/sweep.service.js';
 import { closeListingIfDone, urgency } from '../listings/listing.service.js';
 import { fulfilIfComplete } from '../matching/request.service.js';
 import { triggerMatching } from '../matching/matching.trigger.js';
+import { addNoShow } from '../../lib/riders.js';
+import { riderContext, activeTaskCount, onDutyOrgsFor, blockReason, fitsVehicle, capacityError, inReach, isOwnTask } from './eligibility.js';
 
 export const TASK_INCLUDE = {
   allocation: {
@@ -101,15 +103,25 @@ export async function taskView(user, task) {
   };
 }
 
-export async function listAvailableTasks(user) {
-  if (!isVerified(user)) throw forbidden('Your volunteer account is waiting for approval');
+/**
+ * Open tasks this rider can take now, most urgent first. Hidden: tasks from or to an
+ * organisation that suspended the rider, tasks still reserved for another organisation's
+ * riders, tasks bigger than the rider's vehicle, and (unless `all`) pickups outside the
+ * rider's work radius. Own organisations' tasks are flagged `fromYourOrganisation`.
+ */
+export async function listAvailableTasks(user, { all = false } = {}) {
+  assertRiderApproved(user);
   const tasks = await prisma.rescueTask.findMany({
     where: { status: 'OPEN', collectorType: 'VOLUNTEER', allocation: { status: 'ACCEPTED' } },
     include: TASK_INCLUDE,
     // Most urgent food first (near-expiry tasks at the top)
     orderBy: { allocation: { listing: { safeUntil: 'asc' } } },
   });
-  return Promise.all(tasks.map((t) => taskView(user, t)));
+  const ctx = await riderContext(prisma, user);
+  const onDuty = await onDutyOrgsFor(prisma, tasks);
+  const now = new Date();
+  const visible = tasks.filter((t) => !blockReason(ctx, t, onDuty, now) && fitsVehicle(ctx, t.allocation.quantity) && (all || inReach(ctx, t)));
+  return Promise.all(visible.map(async (t) => ({ ...(await taskView(user, t)), fromYourOrganisation: isOwnTask(ctx, t) })));
 }
 
 export async function listMyTasks(user, { status }) {
@@ -136,32 +148,46 @@ export async function getTask(user, id) {
 
 // ---------------------------------------------------------------- claim
 
-/** Can this volunteer claim at all? (approved, under the no-show limit) */
+/** Approved rider? (an organisation approved them, or an admin did; not blocked by an admin) */
+export function assertRiderApproved(user) {
+  if (isVerified(user)) return;
+  if (user.volunteerProfile?.approvalStatus === 'REJECTED') throw forbidden('Your rider account has been blocked by an administrator. Contact an administrator.');
+  throw forbidden('Your rider account is waiting for approval: apply to an organisation and wait until it approves you.');
+}
+
+/** Can this rider claim at all? (approved, code of conduct accepted, on duty, under the no-show limit) */
 export async function assertCanClaim(user) {
-  if (!isVerified(user)) throw forbidden('Your volunteer account is waiting for approval');
+  assertRiderApproved(user);
+  const profile = user.volunteerProfile;
+  if (!profile.conductAcceptedAt) throw forbidden('Accept the Food Rider code of conduct in your profile before claiming tasks.');
+  if (!profile.onDuty) throw forbidden('Switch on duty before claiming tasks.');
   const limit = await getNumber('VOLUNTEER_NO_SHOW_LIMIT');
-  if (user.volunteerProfile.noShowCount >= limit) throw forbidden('You have too many no-shows to claim new tasks. Contact an administrator.');
+  if (profile.noShowCount >= limit) throw forbidden('You have too many no-shows to claim new tasks. Contact an administrator.');
 }
 
 /**
  * Claim one task. Caller MUST hold the allocation lock. `extraMinutes` gives later
- * stops of a pooled trip more time (travel time to reach them).
+ * stops of a pooled trip more time (travel time to reach them). `ctx` and `onDutyOrgs`
+ * (from eligibility.js) apply the rider rules; a trip checks capacity for the whole trip.
  */
-export async function claimTaskLocked(tx, user, id, { extraMinutes = 0, tripNote = '' } = {}) {
+export async function claimTaskLocked(tx, user, id, { extraMinutes = 0, tripNote = '', ctx, onDutyOrgs, checkCapacity = true } = {}) {
   const task = await loadTask(tx, id);
   if (task.collectorType !== 'VOLUNTEER') throw conflict('The NGO is collecting this food itself');
-  if (task.status !== 'OPEN') throw conflict(task.volunteerId === user.volunteerProfile.id ? 'You already claimed this task' : 'Another volunteer has already claimed this task');
+  if (task.status !== 'OPEN') throw conflict(task.volunteerId === user.volunteerProfile.id ? 'You already claimed this task' : 'Another rider has already claimed this task');
   if (task.allocation.status !== 'ACCEPTED') throw gone('This task is no longer available');
+  const blocked = blockReason(ctx, task, onDutyOrgs ?? (await onDutyOrgsFor(tx, [task])));
+  if (blocked) throw blocked;
+  if (checkCapacity && !fitsVehicle(ctx, task.allocation.quantity)) throw capacityError(ctx, task.allocation.quantity);
 
   const claimMinutes = await getNumber('CLAIM_WINDOW_MINUTES', tx);
   const claimDeadline = earliest(minutesFromNow(claimMinutes + extraMinutes), task.allocation.pickupDeadline);
   await tx.rescueTask.update({ where: { id }, data: { status: 'CLAIMED', volunteerId: user.volunteerProfile.id, claimDeadline } });
-  await recordTransition(tx, { entity: ENTITY.TASK, entityId: id, from: 'OPEN', to: 'CLAIMED', reason: `Claimed by volunteer ${user.name}${tripNote}`, actorUserId: user.id });
+  await recordTransition(tx, { entity: ENTITY.TASK, entityId: id, from: 'OPEN', to: 'CLAIMED', reason: `Claimed by rider ${user.name}${tripNote}`, actorUserId: user.id });
 
   const { listing, request } = task.allocation;
   await notifyUsers(tx, [...(await listingDonorUserIds(tx, listing)), ...(await orgUserIds(tx, request.ngoId))], {
     type: 'TASK_CLAIMED',
-    message: `Volunteer ${user.name} will collect ${task.allocation.quantity} servings (task #${id}${tripNote}).`,
+    message: `Rider ${user.name} will collect ${task.allocation.quantity} servings (task #${id}${tripNote}).`,
     link: `/tasks/${id}`,
   });
 }
@@ -170,7 +196,11 @@ export async function claimTask(user, id) {
   await assertCanClaim(user);
   await withAllocationLock(async (tx) => {
     await sweepLocked(tx);
-    await claimTaskLocked(tx, user, id);
+    const max = await getNumber('RIDER_MAX_ACTIVE_TASKS', tx);
+    if ((await activeTaskCount(tx, user.volunteerProfile.id)) >= max) {
+      throw conflict(`You already have ${max} active task${max === 1 ? '' : 's'}. Deliver or release one before claiming another.`, { code: 'TOO_MANY_ACTIVE_TASKS' });
+    }
+    await claimTaskLocked(tx, user, id, { ctx: await riderContext(tx, user) });
   });
   // Build the response AFTER the lock is released (taskView runs extra queries)
   return taskView(user, await loadTask(prisma, id));
@@ -181,9 +211,17 @@ export async function unclaimTask(user, id) {
     const task = await loadTask(tx, id);
     if (task.volunteerId !== user.volunteerProfile?.id) throw forbidden('This is not your task');
     if (task.status !== 'CLAIMED') throw conflict(`Cannot release a task that is ${task.status.toLowerCase()}`);
+    // Releasing at the last moment blocks the food just like not coming, so it counts as a
+    // no-show. Fair to the rider: only if they also held the task for at least that long (a
+    // claim window can be short when the food must be collected soon).
+    const lateMinutes = await getNumber('RIDER_LATE_UNCLAIM_MINUTES', tx);
+    const claimed = await tx.statusHistory.findFirst({ where: { entity: ENTITY.TASK, entityId: id, toStatus: 'CLAIMED' }, orderBy: { time: 'desc' }, select: { time: true } });
+    const heldMs = claimed ? Date.now() - claimed.time.getTime() : Infinity;
+    const late = !!task.claimDeadline && task.claimDeadline.getTime() - Date.now() <= lateMinutes * 60_000 && heldMs >= lateMinutes * 60_000;
     await tx.rescueTask.update({ where: { id }, data: { status: 'OPEN', volunteerId: null, claimDeadline: null } });
-    await recordTransition(tx, { entity: ENTITY.TASK, entityId: id, from: 'CLAIMED', to: 'OPEN', reason: 'Volunteer released the task', actorUserId: user.id });
-    await notifyUsers(tx, await orgUserIds(tx, task.allocation.request.ngoId), { type: 'TASK_RELEASED', message: `The volunteer released task #${id}; it is open again.`, link: `/tasks/${id}` });
+    await recordTransition(tx, { entity: ENTITY.TASK, entityId: id, from: 'CLAIMED', to: 'OPEN', reason: late ? `Rider released the task in the last ${lateMinutes} minutes (counted as a no-show)` : 'Rider released the task', actorUserId: user.id });
+    if (late) await addNoShow(tx, user.volunteerProfile.id, `You released task #${id} less than ${lateMinutes} minutes before your claim ran out`);
+    await notifyUsers(tx, await orgUserIds(tx, task.allocation.request.ngoId), { type: 'TASK_RELEASED', message: `The rider released task #${id}; it is open again.`, link: `/tasks/${id}` });
   });
   return taskView(user, await loadTask(prisma, id));
 }

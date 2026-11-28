@@ -22,12 +22,9 @@ const updateSchema = z
   .partial()
   .strict()
   .refine((d) => Object.keys(d).length > 0, 'Nothing to update');
-// What was actually cooked per dish (for the prevented-food counter)
-const prepared = z.array(z.object({ foodItemId: z.number().int().positive(), preparedServings: z.number().int().min(0).max(100000) })).max(50);
-const completeSchema = z.object({ prepared: prepared.default([]) });
+
 const leftoversSchema = z.object({
   safetyConfirmed: z.boolean().optional(),
-  prepared: prepared.default([]),
   leftovers: z
     .array(
       z.object({
@@ -59,9 +56,9 @@ router.post('/', requireRole('DONOR'), requireVerified, validate({ body: createS
 router.patch('/:id', requireRole('DONOR'), requireVerified, validate({ params: idParams, body: updateSchema }), async (req, res) => {
   res.json({ event: await service.updateEvent(req.user, req.params.id, req.body) });
 });
-// Mark the event as held; optionally send what was cooked per dish: { prepared: [{ foodItemId, preparedServings }] }
-router.post('/:id/complete', requireRole('DONOR'), requireVerified, validate({ params: idParams, body: completeSchema }), async (req, res) => {
-  res.json({ event: await service.completeEvent(req.user, req.params.id, req.body) });
+// Mark the event as held (no body needed)
+router.post('/:id/complete', requireRole('DONOR'), requireVerified, validate({ params: idParams }), async (req, res) => {
+  res.json({ event: await service.completeEvent(req.user, req.params.id) });
 });
 // Confirm actual leftovers: each becomes a surplus listing; [] means "no leftovers"
 router.post('/:id/leftovers', requireRole('DONOR'), requireVerified, validate({ params: idParams, body: leftoversSchema }), async (req, res) => {

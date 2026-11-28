@@ -1,8 +1,9 @@
 // Impact and analytics (M9, Member 2). Everything is calculated from the rows on each
 // request (no stored counters, NFR10), so the numbers always match the audit trail.
 //
-//   Prevented = food restaurants and marquees did NOT over-prepare after a forecast or
-//               event-estimate warning (food-prevention/forecast.js; self-reported, an indicator).
+//   Prevented = food restaurants did NOT over-prepare after a forecast warning
+//               (food-prevention/forecast.js; self-reported, an indicator). Restaurants only:
+//               marquees cook what the customer booked per head, so they have no Prevented.
 //   Rescued   = servings handed over at an OTP-verified DELIVERY. A delivery reversed by
 //               an upheld report becomes FAILED and stops counting.
 //   Lost      = (a) lost in transit: picked up but never delivered (FAILED, or the
@@ -94,13 +95,13 @@ export async function impactSummary(user, { days = 30, scope = 'all', interval =
   const eq = await listingQuantities(prisma, expiredListings);
   const expiredRows = expiredListings.map((l) => ({ at: l.updatedAt, qty: eq.get(l.id).remaining })).filter((r) => r.qty > 0);
 
-  // ---- Prevented and waste ratio (restaurant daily records)
+  // ---- Prevented and waste ratio (restaurant daily records only; any old marquee rows are ignored)
   const records =
     s.kind === 'ngo'
       ? []
       : await prisma.dailyFoodRecord.findMany({
-          where: { date: { gte: sinceDay }, ...(s.kind === 'donor' ? { foodItem: { organisationId: s.orgId } } : {}) },
-          select: { date: true, planned: true, prepared: true, wasted: true, forecastShown: true, foodItem: { select: { organisation: { select: { type: true } } } } },
+          where: { date: { gte: sinceDay }, foodItem: { organisation: { type: 'RESTAURANT' }, ...(s.kind === 'donor' ? { organisationId: s.orgId } : {}) } },
+          select: { date: true, planned: true, prepared: true, wasted: true, forecastShown: true },
         });
 
   // ---- Listed (for the rescue rate)
@@ -116,7 +117,6 @@ export async function impactSummary(user, { days = 30, scope = 'all', interval =
   const lostInTransit = sum(lostInTransitRows, (r) => r.qty);
   const expiredUnclaimed = sum(expiredRows, (r) => r.qty);
   const prevented = sum(records, (r) => preventedServings(r));
-  const preventedByMarquees = sum(records.filter((r) => r.foodItem.organisation.type === 'MARQUEE_CATERER'), (r) => preventedServings(r));
   // Waste ratio: only records that report waste (restaurants), minus food that was rescued
   const wasteRecords = records.filter((r) => r.wasted !== null && r.wasted !== undefined);
   const rescuedFromRestaurants = (rows) => sum(rows.filter((d) => d.task.allocation.listing.organisation.type === 'RESTAURANT'), (d) => d.quantity);
@@ -166,7 +166,6 @@ export async function impactSummary(user, { days = 30, scope = 'all', interval =
     to: now.toISOString(),
     totals: {
       prevented,
-      preventedBreakdown: { restaurants: prevented - preventedByMarquees, marquees: preventedByMarquees },
       rescued,
       lost: lostInTransit + expiredUnclaimed,
       lostBreakdown: { lostInTransit, expiredUnclaimed },
@@ -183,7 +182,7 @@ export async function impactSummary(user, { days = 30, scope = 'all', interval =
     topDonors: s.kind === 'ngo' ? [] : group((d) => alloc(d).listing.organisation.id, (d) => ({ donor: alloc(d).listing.organisation.name, type: alloc(d).listing.organisation.type })).slice(0, 10),
     byNgoType: group((d) => alloc(d).request.ngo.ngoType || 'OTHER', (d) => ({ ngoType: alloc(d).request.ngo.ngoType || 'OTHER' })),
     notes: [
-      'Prevented is self-reported by restaurants and marquees and shown as an indicator.',
+      'Prevented is self-reported by restaurants and shown as an indicator. Marquees cook what customers book per head, so they count only in Rescued.',
       'Shortfall at pickup (donor handed over less than offered) is shown separately, not as Lost.',
       'Rescued counts only OTP-verified deliveries.',
     ],

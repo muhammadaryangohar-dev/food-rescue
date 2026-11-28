@@ -20,7 +20,7 @@ if (!process.argv.includes('--yes')) {
 }
 
 const TABLES = [
-  'match_decisions', 'handover_records', 'reports', 'rescue_tasks', 'allocations', 'ngo_requests',
+  'rider_ratings', 'rider_memberships', 'match_decisions', 'handover_records', 'reports', 'rescue_tasks', 'allocations', 'ngo_requests',
   'surplus_listings', 'event_food_plans', 'events', 'daily_food_records', 'food_items', 'notifications',
   'status_history', 'system_config', 'volunteer_profiles', 'users', 'organisations', 'food_categories',
 ];

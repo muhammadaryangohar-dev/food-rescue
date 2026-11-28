@@ -7,6 +7,7 @@ import { notifyUsers, adminUserIds } from '../../lib/notify.js';
 import { signToken, USER_INCLUDE } from '../../middleware/auth.js';
 import { withAreaFallback } from '../../lib/areas.js';
 import { startOfToday, ngoRuleErrors } from './access.schemas.js';
+import { normaliseCnic, cnicFingerprint, DEFAULT_CAPACITY } from '../../lib/riders.js';
 
 const BCRYPT_ROUNDS = 10;
 
@@ -21,9 +22,29 @@ function profileView(user) {
   return { ...publicUser(user), verified: isVerified(user) };
 }
 
+/** Food Rider profile from the sign-up form: only the CNIC's fingerprint and last 4 digits are kept. */
+function riderProfile({ cnic, acceptConduct, ...rest }) {
+  const digits = normaliseCnic(cnic);
+  return {
+    ...rest,
+    maxServings: rest.maxServings ?? DEFAULT_CAPACITY[rest.vehicleType],
+    cnicHash: cnicFingerprint(digits),
+    cnicLast4: digits.slice(-4),
+    conductAcceptedAt: new Date(),
+  };
+}
+
 export async function register(data) {
   const exists = await prisma.user.findUnique({ where: { email: data.email } });
   if (exists) throw conflict('An account with this email already exists');
+  const rider = data.role === 'VOLUNTEER' ? riderProfile(data.volunteer) : null;
+  const digitsOnly = (p) => String(p ?? '').replace(/[^0-9]/g, '');
+  if (rider && data.phone && digitsOnly(data.phone) === digitsOnly(rider.emergencyContactPhone)) {
+    throw badRequest("The emergency contact must be someone else's phone number");
+  }
+  if (rider && (await prisma.volunteerProfile.findUnique({ where: { cnicHash: rider.cnicHash } }))) {
+    throw conflict('A rider account with this CNIC already exists. One person can have only one account.');
+  }
 
   const passwordHash = await bcrypt.hash(data.password, BCRYPT_ROUNDS);
 
@@ -67,7 +88,9 @@ export async function register(data) {
     });
 
     if (data.role === 'VOLUNTEER') {
-      await tx.volunteerProfile.create({ data: { userId: u.id, ...(data.volunteer || {}) } });
+      // Riders are approved by the organisations they apply to, not by an admin
+      await tx.volunteerProfile.create({ data: { userId: u.id, ...rider } });
+      return tx.user.findUnique({ where: { id: u.id }, include: USER_INCLUDE });
     }
 
     await notifyUsers(tx, await adminUserIds(tx), {
@@ -103,6 +126,15 @@ const NGO_FIELDS = ['ngoType', 'dailyCapacity', 'beneficiaries', 'serviceRadiusK
 const sameValue = (a, b) => (a instanceof Date || b instanceof Date ? a?.getTime?.() === b?.getTime?.() : a === b);
 
 export async function updateMe(user, data) {
+  // A rider's emergency contact must stay someone else's number, whichever of the two changes
+  if (user.volunteerProfile && (data.phone !== undefined || data.volunteer?.emergencyContactPhone !== undefined)) {
+    const digits = (p) => String(p ?? '').replace(/[^0-9]/g, '');
+    const ownPhone = data.phone !== undefined ? data.phone : user.phone;
+    const emergency = data.volunteer?.emergencyContactPhone ?? user.volunteerProfile.emergencyContactPhone;
+    if (ownPhone && emergency && digits(ownPhone) === digits(emergency)) {
+      throw badRequest("The emergency contact must be someone else's phone number");
+    }
+  }
   await prisma.$transaction(async (tx) => {
     if (data.name !== undefined || data.phone !== undefined) {
       await tx.user.update({ where: { id: user.id }, data: { name: data.name, phone: data.phone } });
@@ -136,8 +168,14 @@ export async function updateMe(user, data) {
       }
     }
     if (data.volunteer) {
-      if (!user.volunteerProfile) throw badRequest('You are not a volunteer');
-      await tx.volunteerProfile.update({ where: { userId: user.id }, data: data.volunteer });
+      if (!user.volunteerProfile) throw badRequest('You are not a Food Rider');
+      const { acceptConduct, ...changes } = data.volunteer;
+      // A new vehicle without a new capacity gets that vehicle's usual capacity
+      if (changes.vehicleType && changes.maxServings === undefined && changes.vehicleType !== user.volunteerProfile.vehicleType) {
+        changes.maxServings = DEFAULT_CAPACITY[changes.vehicleType];
+      }
+      if (acceptConduct && !user.volunteerProfile.conductAcceptedAt) changes.conductAcceptedAt = new Date();
+      await tx.volunteerProfile.update({ where: { userId: user.id }, data: changes });
     }
   }, TX_OPTIONS);
   const fresh = await prisma.user.findUnique({ where: { id: user.id }, include: USER_INCLUDE });

@@ -8,6 +8,7 @@ export const ENTITY = {
   TASK: 'TASK',
   EVENT: 'EVENT',
   REPORT: 'REPORT',
+  RIDER_MEMBERSHIP: 'RIDER_MEMBERSHIP',
 };
 
 export function recordTransition(tx, { entity, entityId, from = null, to, reason = null, actorUserId = null }) {

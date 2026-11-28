@@ -72,8 +72,8 @@ describe('only licensed businesses can donate', () => {
 
   it('the admin cannot approve an expired licence, but can approve a valid one', async () => {
     const admin = await login('admin@foodrescue.test');
-    const expired = await prisma.organisation.findFirst({ where: { name: 'Cafe Aylanto' } });
-    const valid = await prisma.organisation.findFirst({ where: { name: 'Asian Wok' } });
+    const expired = await prisma.organisation.findFirst({ where: { name: 'Haleem Ghar' } });
+    const valid = await prisma.organisation.findFirst({ where: { name: 'Galaxy Food Restaurant (Melody)' } });
 
     const list = await request(app).get('/api/admin/verifications').set(auth(admin));
     expect(list.body.organisations.find((o) => o.id === expired.id).licenceExpired).toBe(true);

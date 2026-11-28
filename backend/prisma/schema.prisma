@@ -129,6 +129,30 @@ enum ReportStatus {
   DISMISSED
 }
 
+enum VehicleType {
+  BICYCLE
+  MOTORBIKE
+  RICKSHAW
+  CAR
+}
+
+enum MembershipStatus {
+  PENDING // rider applied, organisation has not decided
+  APPROVED // CNIC checked, rider works for this organisation
+  REJECTED // organisation said no (cooldown before applying again)
+  SUSPENDED // organisation paused the rider (still uses one of the 3 places)
+  REMOVED // organisation ended the membership (cooldown)
+  LEFT // rider withdrew the application or left
+  EXPIRED // no decision within the application expiry time
+}
+
+enum RatingDirection {
+  DONOR_TO_RIDER
+  NGO_TO_RIDER
+  RIDER_TO_DONOR
+  RIDER_TO_NGO
+}
+
 // ---------------------------------------------------------------- M1 access
 
 model User {
@@ -152,6 +176,8 @@ model User {
   notifications    Notification[]
   statusChanges    StatusHistory[]
   configUpdates    SystemConfig[]
+  riderDecisions   RiderMembership[] @relation("MembershipDecider")
+  ratingsGiven     RiderRating[]     @relation("RatingRater")
 
   @@index([role])
   @@map("users")
@@ -183,29 +209,96 @@ model Organisation {
   verificationStatus VerificationStatus @default(PENDING) @map("verification_status")
   createdAt          DateTime           @default(now()) @map("created_at")
 
-  users     User[]
-  foodItems FoodItem[]
-  events    Event[]
-  listings  SurplusListing[]
-  requests  NGORequest[]
+  users            User[]
+  foodItems        FoodItem[]
+  events           Event[]
+  listings         SurplusListing[]
+  requests         NGORequest[]
+  riderMemberships RiderMembership[]
+  riderRatings     RiderRating[]
 
   @@unique([licenceAuthority, licenceNumber])
   @@index([type, verificationStatus])
   @@map("organisations")
 }
 
+// A "Food Rider" (role VOLUNTEER in the code). Riders apply to up to 3 organisations,
+// which check their CNIC and approve them; approvalStatus becomes VERIFIED with the first
+// approval. REJECTED here is an ADMIN block that works everywhere.
 model VolunteerProfile {
-  id             Int                @id @default(autoincrement())
-  userId         Int                @unique @map("user_id")
-  availability   String?
-  serviceArea    String?            @map("service_area")
-  approvalStatus VerificationStatus @default(PENDING) @map("approval_status")
-  noShowCount    Int                @default(0) @map("no_show_count")
+  id                    Int                @id @default(autoincrement())
+  userId                Int                @unique @map("user_id")
+  availability          String?
+  serviceArea           String?            @map("service_area")
+  approvalStatus        VerificationStatus @default(PENDING) @map("approval_status")
+  noShowCount           Int                @default(0) @map("no_show_count")
+  // Only a keyed fingerprint of the CNIC is stored (one person = one account) plus its last 4 digits
+  cnicHash              String?            @unique @map("cnic_hash")
+  cnicLast4             String?            @map("cnic_last4")
+  vehicleType           VehicleType?       @map("vehicle_type")
+  maxServings           Int?               @map("max_servings") // most servings the vehicle can carry; null = no limit
+  emergencyContactName  String?            @map("emergency_contact_name")
+  emergencyContactPhone String?            @map("emergency_contact_phone")
+  onDuty                Boolean            @default(false) @map("on_duty")
+  conductAcceptedAt     DateTime?          @map("conduct_accepted_at")
+  availableFromHour     Int?               @map("available_from_hour") // Pakistan time, 0-23; null = any time
+  availableToHour       Int?               @map("available_to_hour")
+  workRadiusKm          Float              @default(10) @map("work_radius_km")
 
-  user  User         @relation(fields: [userId], references: [id], onDelete: Cascade)
-  tasks RescueTask[]
+  user        User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tasks       RescueTask[]
+  memberships RiderMembership[]
+  ratings     RiderRating[]
 
   @@map("volunteer_profiles")
+}
+
+// A rider's application to / membership of an organisation (NGO, restaurant or marquee).
+model RiderMembership {
+  id             Int              @id @default(autoincrement())
+  volunteerId    Int              @map("volunteer_id")
+  organisationId Int              @map("organisation_id")
+  status         MembershipStatus @default(PENDING)
+  riderNote      String?          @map("rider_note")
+  decisionReason String?          @map("decision_reason")
+  cnicCheckedAt  DateTime?        @map("cnic_checked_at")
+  decidedById    Int?             @map("decided_by_id")
+  appliedAt      DateTime         @default(now()) @map("applied_at")
+  decidedAt      DateTime?        @map("decided_at")
+  cooldownUntil  DateTime?        @map("cooldown_until") // after a rejection or removal: no new application before this
+  updatedAt      DateTime         @updatedAt @map("updated_at")
+
+  volunteer    VolunteerProfile @relation(fields: [volunteerId], references: [id], onDelete: Cascade)
+  organisation Organisation     @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  decidedBy    User?            @relation("MembershipDecider", fields: [decidedById], references: [id])
+
+  @@unique([volunteerId, organisationId])
+  @@index([organisationId, status])
+  @@index([status, appliedAt])
+  @@map("rider_memberships")
+}
+
+// Ratings after a delivery: donor and NGO rate the rider, the rider rates both. One per direction per task.
+model RiderRating {
+  id             Int             @id @default(autoincrement())
+  taskId         Int             @map("task_id")
+  direction      RatingDirection
+  volunteerId    Int             @map("volunteer_id")
+  organisationId Int             @map("organisation_id") // the donor or NGO on the other side
+  raterUserId    Int             @map("rater_user_id")
+  stars          Int
+  comment        String?
+  createdAt      DateTime        @default(now()) @map("created_at")
+
+  task         RescueTask       @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  volunteer    VolunteerProfile @relation(fields: [volunteerId], references: [id], onDelete: Cascade)
+  organisation Organisation     @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  rater        User             @relation("RatingRater", fields: [raterUserId], references: [id])
+
+  @@unique([taskId, direction])
+  @@index([volunteerId])
+  @@index([organisationId])
+  @@map("rider_ratings")
 }
 
 // ---------------------------------------------------------------- M2 / M3 food, prevention, events
@@ -422,6 +515,7 @@ model RescueTask {
   allocation Allocation        @relation(fields: [allocationId], references: [id])
   volunteer  VolunteerProfile? @relation(fields: [volunteerId], references: [id])
   handovers  HandoverRecord[]
+  ratings    RiderRating[]
 
   @@index([status, claimDeadline])
   @@map("rescue_tasks")

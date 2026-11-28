@@ -19,7 +19,9 @@ import { PrismaClient } from '@prisma/client';
 import { CONFIG_DEFAULTS } from '../src/config/defaults.js';
 import { findArea } from '../src/lib/areas.js';
 import { newNonce, deriveOtp, hashOtp } from '../src/lib/otp.js';
-import { RESTAURANTS, EXPIRED_LICENCE, MARQUEES_CATERERS, NGOS, MANAGER_NAMES, VOLUNTEERS, MENUS, DEMO_LOGINS } from './seed-data/islamabad.js';
+import { cnicFingerprint } from '../src/lib/riders.js';
+import { weekdayForecast } from '../src/modules/food-prevention/forecast.js';
+import { RESTAURANTS, EXPIRED_LICENCE, MARQUEES_CATERERS, NGOS, MANAGER_NAMES, RIDERS, MENUS, DEMO_LOGINS } from './seed-data/islamabad.js';
 
 const prisma = new PrismaClient();
 const PASSWORD = 'Password123';
@@ -40,7 +42,7 @@ const CATEGORIES = [
   { name: 'Fast food', defaultSafeHours: 6 },
   { name: 'Barbecue and kababs', defaultSafeHours: 6 },
   { name: 'Lentils and vegetable dishes', defaultSafeHours: 6 },
-  { name: 'Pizza and pasta', defaultSafeHours: 6 },
+  { name: 'Nihari and haleem', defaultSafeHours: 6 }, // was "Pizza and pasta" (id 11); restaurants are desi now
   { name: 'Salads and raita', defaultSafeHours: 4 },
   { name: 'Breakfast items', defaultSafeHours: 6 },
   { name: 'Drinks and juices', defaultSafeHours: 24 },
@@ -103,7 +105,15 @@ async function upsertUser(client, { email, ...data }) {
   return client.user.upsert({ where: { email }, update: { name: data.name, phone: data.phone, role: data.role, donorType: data.donorType ?? null, organisationId: data.organisationId ?? null }, create: { email, ...data } });
 }
 
+// Renamed categories: [old name, new name]. Renamed in place so the id (and every listing,
+// request and menu item that uses it) stays the same on a database seeded before.
+const RENAMED_CATEGORIES = [['Pizza and pasta', 'Nihari and haleem']];
+
 async function seedBase(client, passwordHash) {
+  for (const [from, to] of RENAMED_CATEGORIES) {
+    const old = await client.foodCategory.findUnique({ where: { name: from } });
+    if (old && !(await client.foodCategory.findUnique({ where: { name: to } }))) await client.foodCategory.update({ where: { id: old.id }, data: { name: to } });
+  }
   for (const c of CATEGORIES) await client.foodCategory.upsert({ where: { name: c.name }, update: { defaultSafeHours: c.defaultSafeHours }, create: c });
   for (const [key, { value, description }] of Object.entries(CONFIG_DEFAULTS)) {
     await client.systemConfig.upsert({ where: { key }, update: { description }, create: { key, value, description } });
@@ -138,10 +148,59 @@ async function seedBase(client, passwordHash) {
   }
 
   const volunteers = [];
-  for (const [i, [name, availability, serviceArea, status, noShows]] of VOLUNTEERS.entries()) {
-    const user = await upsertUser(client, { email: emailFor(name), name, role: 'VOLUNTEER', passwordHash, phone: phone(500 + i) });
-    const profile = { availability, serviceArea: serviceArea ? findArea(serviceArea).name : null, approvalStatus: status, noShowCount: noShows };
-    volunteers.push({ ...(await client.volunteerProfile.upsert({ where: { userId: user.id }, update: profile, create: { userId: user.id, ...profile } })), name });
+  // Food Riders: profile (fake CNIC fingerprint), and memberships with their status history
+  const DAY_MS = 24 * 3_600_000;
+  const RELATION = ['Father', 'Mother', 'Brother', 'Sister'];
+  for (const [i, rider] of RIDERS.entries()) {
+    const user = await upsertUser(client, { email: emailFor(rider.name), name: rider.name, role: 'VOLUNTEER', passwordHash, phone: phone(500 + i) });
+    const cnic = `99999${String(i + 1).padStart(7, '0')}1`; // FICTIONAL: 99999 is not a real district code
+    const approved = rider.orgs.some(([, status]) => status === 'APPROVED');
+    const profile = {
+      availability: rider.availability,
+      serviceArea: rider.area ? findArea(rider.area).name : null,
+      approvalStatus: rider.blocked ? 'REJECTED' : approved ? 'VERIFIED' : 'PENDING',
+      noShowCount: rider.noShows,
+      cnicHash: cnicFingerprint(cnic),
+      cnicLast4: cnic.slice(-4),
+      vehicleType: rider.vehicle,
+      maxServings: rider.capacity,
+      emergencyContactName: `${RELATION[i % 4]} of ${rider.name}`,
+      emergencyContactPhone: phone(700 + i),
+      onDuty: rider.onDuty,
+      conductAcceptedAt: new Date(Date.now() - 30 * DAY_MS),
+      availableFromHour: rider.hours?.[0] ?? null,
+      availableToHour: rider.hours?.[1] ?? null,
+    };
+    const v = await client.volunteerProfile.upsert({ where: { userId: user.id }, update: profile, create: { userId: user.id, ...profile } });
+    volunteers.push({ ...v, name: rider.name });
+
+    for (const [k, [slug, status, reason]] of rider.orgs.entries()) {
+      const org = orgs[slug];
+      // Pending applications are recent (they expire after 7 days); decided ones are older
+      const appliedAt = new Date(Date.now() - (status === 'PENDING' ? 2 : status === 'REJECTED' ? 3 : 25 - k) * DAY_MS);
+      const decidedAt = status === 'PENDING' ? null : new Date(appliedAt.getTime() + DAY_MS);
+      const suspendedAt = new Date(Date.now() - 2 * DAY_MS);
+      const accepted = status === 'APPROVED' || status === 'SUSPENDED';
+      const data = {
+        status,
+        decisionReason: reason ?? null,
+        cnicCheckedAt: accepted ? decidedAt : null,
+        decidedById: decidedAt ? org.managerId : null,
+        appliedAt,
+        decidedAt: status === 'SUSPENDED' ? suspendedAt : decidedAt,
+        cooldownUntil: status === 'REJECTED' ? new Date(decidedAt.getTime() + 7 * DAY_MS) : null,
+      };
+      const m = await client.riderMembership.upsert({
+        where: { volunteerId_organisationId: { volunteerId: v.id, organisationId: org.id } },
+        update: data,
+        create: { volunteerId: v.id, organisationId: org.id, ...data },
+      });
+      const h = [{ entity: 'RIDER_MEMBERSHIP', entityId: m.id, toStatus: 'PENDING', reason: 'Rider applied', actorUserId: user.id, time: appliedAt }];
+      if (accepted) h.push({ entity: 'RIDER_MEMBERSHIP', entityId: m.id, fromStatus: 'PENDING', toStatus: 'APPROVED', reason: `approved (CNIC ending ${cnic.slice(-4)} checked)`, actorUserId: org.managerId, time: decidedAt });
+      if (status === 'SUSPENDED') h.push({ entity: 'RIDER_MEMBERSHIP', entityId: m.id, fromStatus: 'APPROVED', toStatus: 'SUSPENDED', reason: `suspended: ${reason}`, actorUserId: org.managerId, time: suspendedAt });
+      if (status === 'REJECTED') h.push({ entity: 'RIDER_MEMBERSHIP', entityId: m.id, fromStatus: 'PENDING', toStatus: 'REJECTED', reason: `rejected: ${reason}`, actorUserId: org.managerId, time: decidedAt });
+      await client.statusHistory.createMany({ data: h });
+    }
   }
 
   return { orgs, volunteers };
@@ -150,6 +209,10 @@ async function seedBase(client, passwordHash) {
 // ---------------------------------------------------------------- demo activity
 
 const WEEKDAY_FACTOR = [1.2, 0.85, 0.9, 0.95, 1.0, 1.25, 1.3]; // Sun..Sat (Fri/Sat busiest)
+// Restaurant records go back HISTORY_DAYS; the last FORECAST_DAYS also store the forecast that
+// was shown (needs 2+ weeks of history), so the impact chart's 30 days all have a Prevented value
+const HISTORY_DAYS = 44;
+const FORECAST_DAYS = 30;
 
 async function seedFoodRecords(client, orgs, categoryByName) {
   let records = 0;
@@ -166,15 +229,26 @@ async function seedFoodRecords(client, orgs, categoryByName) {
       if (org.type !== 'RESTAURANT') continue; // events plan per event, no daily records
       const r = rng(`${org.name}:${itemName}`);
       const rows = [];
-      for (let d = 28; d >= 1; d--) {
+      for (let d = HISTORY_DAYS; d >= 1; d--) {
         const date = new Date(today.getTime() - d * 24 * HOUR);
         let sold = Math.round(base * WEEKDAY_FACTOR[date.getUTCDay()] * (0.88 + r() * 0.24));
         const planned = Math.round(sold * (1.08 + r() * 0.14));
-        const prepared = planned - Math.round(r() * 0.06 * planned);
+        // The forecast the restaurant saw when it saved this plan: Member 2's own formula over
+        // the records seeded before this day (only for the last FORECAST_DAYS, which have
+        // at least two weeks of history behind them)
+        const forecastShown = d <= FORECAST_DAYS ? weekdayForecast(date, rows).forecast : null;
+        // Before forecasts existed, kitchens trimmed their plan a little by feel. With a forecast,
+        // a restaurant cooks what it planned UNLESS it gets a HIGH surplus warning (plan 20%+
+        // above the forecast) and follows it (7 times in 10), cooking close to the forecast.
+        // So Prevented only counts food saved because of a warning, never random trimming.
+        let prepared = forecastShown ? planned : planned - Math.round(r() * 0.06 * planned);
+        if (forecastShown && planned >= forecastShown * 1.2 && r() < 0.7) {
+          prepared = Math.round(forecastShown * (1 + r() * 0.05));
+        }
         const soldOut = r() < 0.07;
         if (soldOut || sold > prepared) sold = prepared;
         const wasted = Math.max(0, prepared - sold);
-        rows.push({ foodItemId: item.id, date, planned, prepared, sold, wasted, soldOut, wasteReason: wasted > prepared * 0.1 ? 'Over-prepared for expected demand' : null });
+        rows.push({ foodItemId: item.id, date, planned, forecastShown, prepared, sold, wasted, soldOut, wasteReason: wasted > prepared * 0.1 ? 'Over-prepared for expected demand' : null });
       }
       const { count } = await client.dailyFoodRecord.createMany({ data: rows, skipDuplicates: true });
       records += count;
@@ -204,6 +278,8 @@ async function seedEvents(client, orgs) {
     ['zarrar-banquet', 'Wedding Walima', -6 * HOUR, 'Zarrar Banquet Hall, DHA Phase 2', 500, 1.1, 'COMPLETED'],
     ['capital-banquet', 'Corporate Dinner', -4 * HOUR, 'Capital Banquet & Marquee, DHA Phase 2', 300, 1.0, 'COMPLETED'],
     ['bahria-grand-hall', 'School Annual Dinner', -1 * DAY, 'Bahria Grand Hall, Bahria Town Phase 7', 350, 1.0, 'COMPLETED'],
+    ['margalla-grande', 'Wedding Walima', -3 * HOUR, 'Margalla Grande, E-11', 450, 1.0, 'COMPLETED'],
+    ['monal-marquee', 'Wedding Baraat', -2 * HOUR, 'Monal Marquee, E-11', 400, 1.0, 'COMPLETED'],
     ['aura-grande', 'Engagement Ceremony (Mangni)', -2 * DAY, 'Aura Grande Complex, E-11', 400, 1.0, 'COMPLETED'],
     ['rubaish-marquee', 'Wedding Mehndi', 1 * DAY, 'Rubaish Marquee, Bahria Town Phase 7', 450, 1.0, 'PLANNED'],
     ['fortress-marquee', 'Wedding Baraat', 4 * DAY, 'Fortress Marquee, Islamabad Expressway', 700, 1.1, 'PLANNED'],
@@ -326,7 +402,7 @@ async function seedPastRescues(client, { orgs, volunteers, events }, categoryByN
     const outcome = i % 11 === 7 ? 'FAILED' : i % 13 === 9 ? 'EXPIRED' : 'DELIVERED';
     await pastRescue(client, ctx, {
       daysAgo, donor, category, qty, outcome, r,
-      ngo: pick(ngos), volunteer: pick(vols), selfCollect: i % 5 === 2,
+      ngo: pick(ngos), volunteer: pick(vols.filter((v) => (v.maxServings ?? qty) >= qty)), selfCollect: i % 5 === 2,
       partial: outcome === 'DELIVERED' && i % 7 === 3 ? Math.min(3, qty - 1) : 0,
     });
   }
@@ -341,6 +417,37 @@ async function seedPastRescues(client, { orgs, volunteers, events }, categoryByN
   return ctx.counts;
 }
 
+/**
+ * Ratings for the past rider deliveries: donor and NGO rate the rider, the rider rates both.
+ * Riders with no-shows get lower stars, so their records look different.
+ */
+async function seedRatings(client) {
+  const r = rng('ratings');
+  const PRAISE = ['On time and polite', 'Food kept covered and clean', 'Very quick handover', 'Called ahead, great communication'];
+  const FOR_ORGS = ['Food was packed and ready', 'Code given quickly', 'Had to wait 15 minutes', 'Friendly staff'];
+  const tasks = await client.rescueTask.findMany({
+    where: { status: 'DELIVERED', collectorType: 'VOLUNTEER', volunteerId: { not: null } },
+    include: { allocation: { include: { listing: true, request: true } }, handovers: true, volunteer: { select: { userId: true, noShowCount: true } } },
+  });
+  const data = [];
+  for (const t of tasks) {
+    const at = t.handovers.find((h) => h.type === 'DELIVERY')?.recordedAt ?? new Date();
+    const base = t.volunteer.noShowCount >= 2 ? 2 : t.volunteer.noShowCount === 1 ? 3 : 4;
+    const stars = (b) => Math.max(1, Math.min(5, b + Math.round(r() * 1.4 - 0.2)));
+    const words = (list) => (r() < 0.35 ? list[Math.floor(r() * list.length)] : null);
+    const { listing, request } = t.allocation;
+    const time = new Date(at.getTime() + 30 * 60_000);
+    data.push(
+      { taskId: t.id, direction: 'DONOR_TO_RIDER', volunteerId: t.volunteerId, organisationId: listing.organisationId, raterUserId: listing.createdById, stars: stars(base), comment: words(PRAISE), createdAt: time },
+      { taskId: t.id, direction: 'NGO_TO_RIDER', volunteerId: t.volunteerId, organisationId: request.ngoId, raterUserId: request.createdById, stars: stars(base), comment: words(PRAISE), createdAt: time },
+      { taskId: t.id, direction: 'RIDER_TO_DONOR', volunteerId: t.volunteerId, organisationId: listing.organisationId, raterUserId: t.volunteer.userId, stars: stars(4), comment: words(FOR_ORGS), createdAt: time },
+      { taskId: t.id, direction: 'RIDER_TO_NGO', volunteerId: t.volunteerId, organisationId: request.ngoId, raterUserId: t.volunteer.userId, stars: stars(4), comment: words(FOR_ORGS), createdAt: time },
+    );
+  }
+  const { count } = await client.riderRating.createMany({ data, skipDuplicates: true });
+  return count;
+}
+
 /** Live data: open listings (one near expiry) and open NGO requests, relative to now. */
 async function seedCurrent(client, { orgs, events }, categoryByName) {
   const now = Date.now();
@@ -350,17 +457,19 @@ async function seedCurrent(client, { orgs, events }, categoryByName) {
     ['usmania', 'Chicken karahi and roghni naan', 'Cooked meals', 35, 0.5],
     ['tehzeeb-bakers', 'Chicken patties and sandwich bread', 'Bread and bakery', 80, 3],
     ['kitchen-cuisine', 'Assorted pastries and buns', 'Sweets and desserts', 50, 2],
-    ['bravo-foods', 'Burgers and fries (unsold, packed)', 'Fast food', 30, 1],
-    ['mandarin-kitchen', 'Chicken fried rice and manchurian', 'Rice and biryani', 40, 2],
-    ['chaaye-khana', 'Club sandwiches and pasta', 'Cooked meals', 25, 4.5], // near expiry: < 2 h left
+    ['student-biryani', 'Chicken biryani (lunch degh surplus)', 'Rice and biryani', 30, 1],
+    ['karachi-naseeb-biryani', 'Chicken biryani and raita', 'Rice and biryani', 40, 2],
+    ['dilli-darwaza', 'Beef nihari and khamiri roti', 'Nihari and haleem', 25, 4.5], // near expiry: < 2 h left
     ['rahat-bakers', 'Bread loaves and rusks', 'Bread and bakery', 70, 5],
     ['des-pardes', 'Daal chawal and chicken qorma', 'Cooked meals', 30, 1],
     ['kfc-f7', 'Zinger burgers (unsold, boxed)', 'Fast food', 20, 2],
-    ['tuscany-courtyard', 'Lasagna and penne pasta', 'Pizza and pasta', 25, 1.5],
-    ['street-1-cafe', 'Grilled chicken platters', 'Barbecue and kababs', 30, 1],
+    ['butt-karahi-f8', 'Chicken karahi and naan', 'Cooked meals', 25, 1.5],
+    ['bbq-tonight-bahria', 'Seekh kabab and chicken boti', 'Barbecue and kababs', 30, 1],
     ['bundu-khan', 'Chicken tikka and naan', 'Cooked meals', 35, 2],
-    ['14th-street-pizza', 'Pizza slices (unsold, boxed)', 'Fast food', 40, 1.5],
-    ['hot-and-chilli', 'Spicy wings and fries (unsold, packed)', 'Fast food', 30, 1],
+    ['savour-foods-pindi', 'Pulao kabab (lunch surplus)', 'Rice and biryani', 40, 1.5],
+    ['kala-khan-nihari', 'Beef nihari (morning surplus)', 'Nihari and haleem', 30, 1],
+    ['habibi-i8', 'Chicken tikka and seekh kabab', 'Barbecue and kababs', 35, 1],
+    ['tandoori', 'Naan and roghni naan', 'Bread and bakery', 60, 1],
   ];
   let listings = 0;
   const listingBySlug = {};
@@ -378,10 +487,12 @@ async function seedCurrent(client, { orgs, events }, categoryByName) {
     listings++;
   }
 
-  // Leftovers from two DHA events that finished today (event listings)
+  // Leftovers from events that finished today: two in DHA, two weddings in E-11 (event listings)
   const eventListingSpecs = [
     ['zarrar-banquet', 'Walima leftovers: chicken qorma and naan', 'Cooked meals', 40, 3],
     ['capital-banquet', 'Corporate dinner leftovers: mutton qorma and rice', 'Cooked meals', 35, 2],
+    ['margalla-grande', 'Walima leftovers: chicken biryani', 'Rice and biryani', 110, 2],
+    ['monal-marquee', 'Baraat leftovers: mutton pulao', 'Rice and biryani', 80, 1.5],
   ];
   for (const [slug, description, catName, qty, hoursAgo] of eventListingSpecs) {
     const org = orgs[slug];
@@ -403,67 +514,82 @@ async function seedCurrent(client, { orgs, events }, categoryByName) {
     ['saylani', 'Rice and biryani', 150, 7, 'Dastarkhwan, I-8'],
     ['sos-village', 'Bread and bakery', 60, 12, "Children's breakfast tomorrow"],
     ['bait-ul-mal', 'Sweets and desserts', 40, 10, 'Sweet Home evening tea'],
-    ['akhuwat', 'Fast food', 30, 4, 'Volunteer iftar-style evening meal'],
+    ['akhuwat', 'Rice and biryani', 30, 4, 'Volunteer iftar-style evening meal'],
     ['bahria-community-kitchen', 'Cooked meals', 70, 6, 'Evening meal, Bahria Town Phase 7'],
     ['dha-welfare-dastarkhwan', 'Cooked meals', 50, 6, 'Dastarkhwan, DHA Phase 2'],
     ['margalla-old-age-home', 'Bread and bakery', 40, 12, 'Breakfast for residents'],
     ['thali', 'Lentils and vegetable dishes', 60, 6, 'Daal and sabzi for the evening meal'],
     ['chhipa', 'Barbecue and kababs', 50, 6, 'Evening meal, I-9 shelter'],
+    // Chhipa also asks for rice and naan: with the kababs above, one full-meal trip
+    ['chhipa', 'Rice and biryani', 40, 6, 'Evening meal rice, I-9 shelter', 'chhipa:rice'],
+    ['chhipa', 'Bread and bakery', 40, 6, 'Naan for the evening meal, I-9 shelter', 'chhipa:naan'],
   ];
   let requests = 0;
   const requestBySlug = {};
-  for (const [slug, catName, qty, hours, notes] of requestSpecs) {
+  for (const [slug, catName, qty, hours, notes, key = slug] of requestSpecs) {
     const ngo = orgs[slug];
     const r = await client.nGORequest.create({ data: { ngoId: ngo.id, createdById: ngo.managerId, categoryId: categoryByName[catName].id, requestedQuantity: qty, requiredBy: new Date(now + hours * HOUR), notes } });
     await client.statusHistory.create({ data: { entity: 'REQUEST', entityId: r.id, toStatus: 'OPEN', reason: 'Request created', actorUserId: ngo.managerId } });
-    requestBySlug[slug] = r;
+    requestBySlug[key] = r;
     requests++;
   }
 
   // READY-TO-CLAIM POOLED TRIPS: each NGO request is filled by 2 or 3 donors, every offer
   // already accepted, so a volunteer sees one trip per request (GET /api/tasks/trips).
-  // Categories match, and every listing keeps some food left. [request slug, [[listing, servings], ...]]
+  // Categories match, every listing keeps some food left, and the pickups in one trip are
+  // different dishes from different kitchens (variety for the NGO). Marquees pool too. [request slug, [[listing, servings], ...]]
   const pools = [
-    ['rizq', [['savour-foods', 50], ['kabul-restaurant', 30]]],
-    ['edhi-foundation', [['usmania', 30], ['bundu-khan', 30], ['des-pardes', 25]]],
-    ['sos-village', [['tehzeeb-bakers', 40], ['rahat-bakers', 20]]],
-    ['akhuwat', [['kfc-f7', 12], ['bravo-foods', 18]]],
-    ['dha-welfare-dastarkhwan', [['event:zarrar-banquet', 30], ['event:capital-banquet', 20]]],
+    ['rizq', [['savour-foods', 30], ['kabul-restaurant', 25], ['student-biryani', 25]]], // pulao, Kabuli pulao, biryani
+    ['edhi-foundation', [['usmania', 30], ['bundu-khan', 30], ['des-pardes', 25]]], // karahi, tikka, daal chawal and qorma
+    ['sos-village', [['tehzeeb-bakers', 40], ['rahat-bakers', 20]]], // patties, bread and rusks
+    ['akhuwat', [['karachi-naseeb-biryani', 15], ['savour-foods-pindi', 15]]], // biryani (Islamabad), pulao kabab (Rawalpindi)
+    ['dha-welfare-dastarkhwan', [['event:zarrar-banquet', 30], ['event:capital-banquet', 20]]], // marquee pool, DHA
+    ['saylani', [['event:margalla-grande', 90], ['event:monal-marquee', 60]]], // marquee pool, two E-11 weddings tonight
+    // FULL-MEAL TRIP: three Chhipa requests (rice, kababs, naan) filled by three kitchens; the
+    // trip list groups by NGO, so one volunteer collects the whole meal in one run
+    ['chhipa:rice', [['karachi-naseeb-biryani', 20]], 'full meal'], // G-9
+    ['chhipa', [['habibi-i8', 25]], 'full meal'], // I-8
+    ['chhipa:naan', [['tandoori', 40]], 'full meal'], // Blue Area
   ];
   let pooledTripTasks = 0;
-  for (const [ngoSlug, parts] of pools) {
-    const request = requestBySlug[ngoSlug];
+  for (const [requestKey, parts, kind] of pools) {
+    const request = requestBySlug[requestKey];
+    const ngoSlug = requestKey.split(':')[0];
     const ngo = orgs[ngoSlug];
     for (const [listingKey, qty] of parts) {
       const listing = listingBySlug[listingKey];
       if (!listing || !request) throw new Error('Seed pool data is wrong: ' + ngoSlug + ' / ' + listingKey);
-      const proposedAt = new Date(now - 20 * MIN);
+      // Accepted 20 minutes ago, so the riders' 15-minute priority window has passed and every
+      // rider can see the seeded trips straight after a reseed
+      const proposedAt = new Date(now - 30 * MIN);
+      const acceptedAt = new Date(now - 20 * MIN);
       const others = parts.length - 1;
       const allocation = await client.allocation.create({
         data: {
           listingId: listing.id, requestId: request.id, quantity: qty, status: 'ACCEPTED', proposedAt,
           responseDeadline: new Date(proposedAt.getTime() + 30 * MIN), pickupDeadline: new Date(Math.min(now + 100 * MIN, listing.collectionDeadline.getTime())),
-          score: 75 + parts.length * 3, explanation: 'Pooled with ' + others + ' other nearby donor' + (others > 1 ? 's' : '') + ' to fill one larger request',
+          score: 75 + parts.length * 3, explanation: kind === 'full meal' ? 'Part of a full meal for ' + ngo.name + ': rice, kababs and naan from three nearby kitchens, collected in one trip' : 'Pooled with ' + others + ' other nearby donor' + (others > 1 ? 's' : '') + ' to fill one larger request',
         },
       });
       const nonce = newNonce();
       const task = await client.rescueTask.create({
         data: {
-          allocationId: allocation.id, collectorType: 'VOLUNTEER', status: 'OPEN', otpNonce: nonce,
+          allocationId: allocation.id, collectorType: 'VOLUNTEER', status: 'OPEN', otpNonce: nonce, createdAt: acceptedAt,
           pickupOtpHash: hashOtp(deriveOtp(nonce, 'PICKUP')), deliveryOtpHash: hashOtp(deriveOtp(nonce, 'DELIVERY')), otpExpiresAt: listing.safeUntil,
         },
       });
       await client.statusHistory.createMany({
         data: [
           { entity: 'ALLOCATION', entityId: allocation.id, toStatus: 'PROPOSED', reason: allocation.explanation, time: proposedAt },
-          { entity: 'ALLOCATION', entityId: allocation.id, fromStatus: 'PROPOSED', toStatus: 'ACCEPTED', reason: 'Accepted', actorUserId: ngo.managerId, time: new Date(now - 10 * MIN) },
-          { entity: 'TASK', entityId: task.id, toStatus: 'OPEN', reason: 'Waiting for a volunteer', actorUserId: ngo.managerId, time: new Date(now - 10 * MIN) },
+          { entity: 'ALLOCATION', entityId: allocation.id, fromStatus: 'PROPOSED', toStatus: 'ACCEPTED', reason: 'Accepted', actorUserId: ngo.managerId, time: acceptedAt },
+          { entity: 'TASK', entityId: task.id, toStatus: 'OPEN', reason: 'Waiting for a Food Rider', actorUserId: ngo.managerId, time: acceptedAt },
         ],
       });
       pooledTripTasks++;
     }
   }
-  return { listings, requests, pooledTrips: pools.length, pooledTripTasks };
+  // Trips are grouped by NGO, so count NGOs, not pool entries
+  return { listings, requests, pooledTrips: new Set(pools.map(([key]) => key.split(':')[0])).size, pooledTripTasks };
 }
 
 // ---------------------------------------------------------------- entry point
@@ -477,7 +603,7 @@ export async function seed(client = prisma, { activity = false, log = () => {} }
     restaurants: RESTAURANTS.length,
     marqueesCaterers: MARQUEES_CATERERS.length,
     ngos: NGOS.length,
-    volunteers: VOLUNTEERS.length,
+    riders: RIDERS.length,
   };
   if (!activity) return summary;
 
@@ -493,6 +619,7 @@ export async function seed(client = prisma, { activity = false, log = () => {} }
   summary.events = Object.keys(events).length;
   log('Seeding two weeks of past rescues (this takes a minute on a remote database)...');
   summary.pastRescues = await seedPastRescues(client, { ...base, events }, categoryByName);
+  summary.ratings = await seedRatings(client);
   log('Seeding current open listings and requests...');
   Object.assign(summary, await seedCurrent(client, { ...base, events }, categoryByName));
   return summary;

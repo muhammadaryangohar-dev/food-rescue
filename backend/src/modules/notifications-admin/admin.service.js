@@ -41,7 +41,9 @@ export async function setOrganisationVerification(id, status) {
 
 export async function setVolunteerApproval(id, status, resetNoShows = false) {
   const v = await prisma.volunteerProfile.update({ where: { id }, data: { approvalStatus: status, ...(resetNoShows ? { noShowCount: 0 } : {}) } });
-  await notifyUsers(prisma, [v.userId], { type: 'VERIFICATION', message: `Your volunteer account ${VERIFY_MESSAGE[status]}` });
+  // REJECTED is an admin block that works everywhere, even if organisations approved the rider
+  const message = status === 'REJECTED' ? 'has been blocked by an administrator. Contact an administrator for details.' : VERIFY_MESSAGE[status];
+  await notifyUsers(prisma, [v.userId], { type: 'VERIFICATION', message: `Your Food Rider account ${message}` });
   return v;
 }
 

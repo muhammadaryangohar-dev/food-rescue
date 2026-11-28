@@ -15,7 +15,7 @@ if (!process.env.DATABASE_URL?.includes('localhost')) {
 }
 
 const TABLES = [
-  'match_decisions', 'handover_records', 'reports', 'rescue_tasks', 'allocations', 'ngo_requests',
+  'rider_ratings', 'rider_memberships', 'match_decisions', 'handover_records', 'reports', 'rescue_tasks', 'allocations', 'ngo_requests',
   'surplus_listings', 'event_food_plans', 'events', 'daily_food_records', 'food_items', 'notifications',
   'status_history', 'system_config', 'volunteer_profiles', 'users', 'organisations', 'food_categories',
 ];
@@ -23,6 +23,16 @@ const TABLES = [
 export async function resetDb() {
   await prisma.$executeRawUnsafe(`TRUNCATE ${TABLES.map((t) => `"${t}"`).join(', ')} RESTART IDENTITY CASCADE`);
   await seed(prisma);
+  // Most test files are about other rules, so the rider priority window and the active-task
+  // limit are switched off here; riders.test.js switches them on to test them.
+  await setConfig({ RIDER_PRIORITY_MINUTES: '0', RIDER_MAX_ACTIVE_TASKS: '100' });
+}
+
+/** Change system settings in the test database (and drop the cached values). */
+export async function setConfig(values) {
+  for (const [key, value] of Object.entries(values)) {
+    await prisma.systemConfig.upsert({ where: { key }, update: { value }, create: { key, value, description: 'test' } });
+  }
   invalidateConfigCache();
 }
 

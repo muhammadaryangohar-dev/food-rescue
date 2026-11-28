@@ -44,9 +44,13 @@ export function isCollector(user, task, request) {
   return ownsRequest(user, request);
 }
 
-/** Strip secrets before sending a user to the client. */
+/** Strip secrets before sending a user to the client (password hash, CNIC fingerprint). */
 export function publicUser(user) {
   if (!user) return null;
   const { passwordHash, ...rest } = user;
+  if (rest.volunteerProfile) {
+    const { cnicHash, ...profile } = rest.volunteerProfile;
+    rest.volunteerProfile = profile;
+  }
   return rest;
 }

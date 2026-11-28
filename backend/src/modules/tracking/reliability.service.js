@@ -125,5 +125,5 @@ export async function reliabilityReport(role) {
 export async function myReliability(user) {
   if (user.role === 'NGO') return (await ngoReliability({ organisationIds: [user.organisationId] }))[0] ?? null;
   if (user.role === 'VOLUNTEER') return (await volunteerReliability({ userIds: [user.id] }))[0] ?? null;
-  throw forbidden('Reliability scores exist for NGOs and volunteers only');
+  throw forbidden('Reliability scores exist for NGOs and Food Riders only');
 }
