@@ -1,0 +1,28 @@
+/* Motion used only by the landing page. All of it stops when the visitor asks for less motion. */
+
+.lift { transition: translate 0.25s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s ease, background-color 0.2s ease; }
+.lift:hover { translate: 0 -5px; box-shadow: 0 24px 40px -28px rgb(16 28 24 / 0.55); }
+
+/* the problem cards */
+@keyframes grow-bar { from { transform: scaleY(0.55); } to { transform: scaleY(1); } }
+.grow-bar { transform-origin: bottom; animation: grow-bar 1.8s cubic-bezier(0.16, 1, 0.3, 1) infinite alternate; }
+@keyframes guest-wait { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+.guest-empty { animation: guest-wait 2.6s ease-in-out infinite; }
+@keyframes clock-turn { to { transform: rotate(360deg); } }
+.clock-hand { transform-origin: 60px 60px; animation: clock-turn 6s linear infinite; }
+@keyframes clock-drain { from { stroke-dashoffset: 40; } to { stroke-dashoffset: 250; } }
+.clock-ring { animation: clock-drain 6s linear infinite; }
+
+/* community panels: side by side on wide screens, the active one opens */
+.panel-body { display: grid; grid-template-rows: 1fr; }
+.panel-body > div { overflow: hidden; }
+@media (min-width: 1024px) {
+  .panel-grow { flex: var(--grow) 1 0%; transition: flex-grow 0.55s cubic-bezier(0.16, 1, 0.3, 1); }
+  .panel-body { grid-template-rows: 0fr; visibility: hidden; opacity: 0; transition: grid-template-rows 0.45s ease, opacity 0.3s ease, visibility 0s 0.3s; }
+  .panel-body.is-open { grid-template-rows: 1fr; visibility: visible; opacity: 1; transition: grid-template-rows 0.45s ease, opacity 0.4s ease 0.15s, visibility 0s; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .grow-bar, .guest-empty, .clock-hand, .clock-ring { animation: none; }
+  .lift:hover { translate: none; }
+}

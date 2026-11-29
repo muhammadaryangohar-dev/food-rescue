@@ -1,0 +1,74 @@
+/* The sliding sign-in / sign-up card. */
+.auth-page { min-height: 100dvh; }
+.auth-title { font-size: clamp(2rem, 3.4vw, 2.6rem); font-weight: 800; outline: none; }
+
+.role-tile {
+  display: flex; width: 100%; height: 100%; cursor: pointer; flex-direction: column; align-items: flex-start; gap: 0.9rem;
+  border: 1.5px solid var(--color-line); border-radius: 1.4rem; background: #fff; padding: 1.15rem; text-align: left;
+  transition: border-color 0.2s ease, translate 0.25s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s ease;
+}
+.role-tile:hover { translate: 0 -4px; border-color: var(--color-green); box-shadow: 0 18px 30px -24px rgb(16 28 24 / 0.6); }
+
+@keyframes auth-enter { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: none; } }
+.auth-enter { animation: auth-enter 0.4s cubic-bezier(0.16, 1, 0.3, 1) both; }
+
+.auth-card {
+  position: relative; display: grid; overflow: clip; border: 1px solid var(--color-line); border-radius: 2rem; background: #fff;
+  box-shadow: 0 40px 80px -48px rgb(16 28 24 / 0.45), 0 2px 6px rgb(16 28 24 / 0.04);
+}
+
+/* ---- small screens: both forms share one cell, a switch above slides between them */
+.auth-pane { grid-area: 1 / 1; position: relative; min-width: 0; }
+.auth-pane-body { padding: 1.75rem 1.25rem 2rem; }
+@media (min-width: 640px) { .auth-pane-body { padding: 3rem; } }
+.auth-pane:not(.is-active) .auth-pane-body { position: absolute; inset: 0; overflow: hidden; }
+.auth-pane { visibility: hidden; opacity: 0; transition: opacity 0.4s ease, transform 0.55s cubic-bezier(0.7, 0, 0.25, 1), visibility 0s 0.55s; }
+.auth-pane-login { transform: translateX(-3rem); }
+.auth-pane-join { transform: translateX(3rem); }
+.auth-pane.is-active { visibility: visible; opacity: 1; transform: none; transition: opacity 0.45s ease 0.18s, transform 0.65s cubic-bezier(0.7, 0, 0.25, 1), visibility 0s; }
+.auth-slider { display: none; }
+
+.auth-switch {
+  position: relative; display: grid; grid-template-columns: 1fr 1fr; margin: 0 auto 1rem; max-width: 22rem; padding: 0.3rem;
+  border-radius: 999px; background: var(--color-sand);
+}
+.auth-switch::before {
+  content: ""; position: absolute; top: 0.3rem; bottom: 0.3rem; left: 0.3rem; width: calc(50% - 0.3rem); border-radius: 999px;
+  background: var(--color-green-deep); transition: transform 0.55s cubic-bezier(0.7, 0, 0.25, 1);
+}
+.auth-switch.is-joining::before { transform: translateX(100%); }
+.auth-switch button { position: relative; cursor: pointer; border-radius: 999px; padding: 0.6rem; font-weight: 700; color: var(--color-ink-soft); transition: color 0.3s ease; }
+.auth-switch button[aria-pressed="true"] { color: #fff; }
+
+/* ---- wide screens: two halves and the sliding panel */
+@media (min-width: 960px) {
+  .auth-switch { display: none; }
+  .auth-card { grid-template-columns: 1fr 1fr; min-height: 43rem; }
+  .auth-pane-login { grid-area: 1 / 1; }
+  .auth-pane-join { grid-area: 1 / 2; }
+  .auth-pane-body { display: flex; height: 100%; flex-direction: column; justify-content: center; padding: 3rem; }
+  .auth-pane-login { transform: translateX(7rem); }
+  .auth-pane-join { transform: translateX(-7rem); }
+
+  .auth-slider {
+    display: block; position: absolute; top: 0.75rem; bottom: 0.75rem; left: 0.75rem; width: calc(50% - 0.75rem); z-index: 2;
+    color: #fff; background: linear-gradient(150deg, #2f5c45 0%, #1c322d 62%);
+    transform: translateX(100%); border-radius: 9rem 1.6rem 1.6rem 9rem;
+    transition: transform 0.75s cubic-bezier(0.7, 0, 0.25, 1), border-radius 0.75s cubic-bezier(0.7, 0, 0.25, 1);
+  }
+  .auth-card.is-joining .auth-slider { transform: translateX(0); border-radius: 1.6rem 9rem 9rem 1.6rem; }
+  .auth-slider-inner { position: sticky; top: 0; display: grid; height: min(100%, 41.5rem, calc(100dvh - 1rem)); overflow: hidden; border-radius: inherit; }
+  .auth-watermark { position: absolute; right: -9rem; bottom: -4rem; opacity: 0.07; pointer-events: none; }
+  .auth-slide-text {
+    grid-area: 1 / 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 2rem; text-align: center;
+    visibility: hidden; opacity: 0; transform: translateX(-3rem);
+    transition: opacity 0.3s ease, transform 0.75s cubic-bezier(0.7, 0, 0.25, 1), visibility 0s 0.35s;
+  }
+  .auth-slide-text + .auth-slide-text { transform: translateX(3rem); }
+  .auth-slide-text.is-shown { visibility: visible; opacity: 1; transform: none; transition: opacity 0.5s ease 0.3s, transform 0.75s cubic-bezier(0.7, 0, 0.25, 1), visibility 0s; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auth-pane, .auth-slider, .auth-slide-text, .auth-switch::before { transition: none !important; }
+  .auth-enter { animation: none; }
+}

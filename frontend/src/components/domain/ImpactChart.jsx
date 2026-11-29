@@ -1,0 +1,22 @@
+// Recharts line chart for impact trend rows. Colours were checked with the dataviz
+// palette validator; line style also differs so colour is never the only cue.
+import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+
+export default function ImpactChart({ data, xKey, series, formatX, height = 300, label }) {
+  return (
+    <div style={{ height }} role="img" aria-label={label}>
+      <ResponsiveContainer width="100%" height="100%">
+        <LineChart data={data} margin={{ top: 8, right: 12, bottom: 0, left: -8 }}>
+          <CartesianGrid stroke="#e9ede7" vertical={false} />
+          <XAxis dataKey={xKey} tickFormatter={formatX} tick={{ fontSize: 12, fill: '#59615b' }} stroke="#cfd7cc" tickLine={false} minTickGap={28} />
+          <YAxis allowDecimals={false} tick={{ fontSize: 12, fill: '#59615b' }} axisLine={false} tickLine={false} width={48} />
+          <Tooltip labelFormatter={formatX} contentStyle={{ borderRadius: 10, border: '1px solid #dbe2d8', fontSize: 13 }} itemStyle={{ color: '#1f2320' }} />
+          <Legend itemSorter={null} iconType="plainline" wrapperStyle={{ fontSize: 13, paddingTop: 8 }} formatter={(v) => <span style={{ color: '#1f2320' }}>{v}</span>} />
+          {series.map((s) => (
+            <Line key={s.key} type="linear" dataKey={s.key} name={s.name} stroke={s.color} strokeWidth={2} strokeDasharray={s.dash} dot={false} activeDot={{ r: 4.5, stroke: '#fff', strokeWidth: 2 }} isAnimationActive={false} />
+          ))}
+        </LineChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
