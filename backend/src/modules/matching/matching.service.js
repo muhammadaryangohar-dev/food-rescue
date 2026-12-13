@@ -18,6 +18,8 @@ import { checkPair, scorePair, giveQuantity, explain, comparePairs, WEIGHT_NAMES
 import { withAllocationLock } from '../../lib/lock.js';
 import { createAllocationLocked, declinedPairs } from '../allocations/allocation.service.js';
 import { sweepLocked } from '../allocations/sweep.service.js';
+import { prisma } from '../../lib/prisma.js';
+import { prepareRoutes } from '../../lib/geo.js';
 import { listingQuantities, requestQuantities, REQUEST_COVERING } from '../../lib/quantities.js';
 import { getNumber } from '../../lib/config.js';
 import { pkDayRange } from '../../lib/time.js';
@@ -46,6 +48,7 @@ const WEIGHT_KEYS = {
  */
 export async function runMatching({ reason = 'manual', tx, weights, dryRun = false } = {}) {
   if (tx) return match(tx, { reason, weights, dryRun });
+  await warmRoutes(); // road distances from OpenStreetMap, fetched BEFORE taking the lock
   const result = await withAllocationLock((lockedTx) => match(lockedTx, { reason, weights, dryRun }));
   // Cap reached and more pairs were waiting: queue another run (after this lock is released)
   if (result.more && !dryRun) triggerMatching('more-to-match');
@@ -64,6 +67,26 @@ async function loadWeights(tx, override) {
   const total = WEIGHT_NAMES.reduce((t, n) => t + raw[n], 0);
   if (total === 0) return Object.fromEntries(WEIGHT_NAMES.map((n) => [n, 20])); // all zero: equal weights
   return Object.fromEntries(WEIGHT_NAMES.map((n) => [n, Math.round((raw[n] * 100 * 100) / total) / 100]));
+}
+
+/**
+ * Fill the road-distance cache for every open listing and NGO pair before the run. The
+ * engine itself only reads the cache (inside the lock it never waits for the internet);
+ * pairs that are not cached use the straight-line distance, as before.
+ */
+async function warmRoutes() {
+  try {
+    const now = new Date();
+    const [listings, ngos] = await Promise.all([
+      prisma.surplusListing.findMany({ where: { status: 'OPEN', safeUntil: { gt: now } }, select: { latitude: true, longitude: true } }),
+      prisma.organisation.findMany({ where: { type: 'NGO', verificationStatus: 'VERIFIED', latitude: { not: null } }, select: { latitude: true, longitude: true } }),
+    ]);
+    const pairs = [];
+    for (const l of listings) for (const n of ngos) pairs.push([l, n]);
+    await prepareRoutes(pairs);
+  } catch (err) {
+    console.warn('[matching] road distances unavailable:', err.message);
+  }
 }
 
 const dayKey = (ngoId, at) => `${ngoId}:${pkDayRange(at).start.getTime()}`;

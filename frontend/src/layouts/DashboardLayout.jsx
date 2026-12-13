@@ -3,9 +3,7 @@
 import { useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
-  Activity, BadgeCheck, Bell, Bike, CalendarDays, ChartNoAxesColumn, ClipboardList, Flag, FlaskConical, Gauge,
-  History, House, KeyRound, LayoutDashboard, ListChecks, LogOut, Menu, PackageSearch, Settings, Shuffle,
-  Soup, Tags, TrendingDown, Truck, UserRound, Users, X,
+  Activity, BadgeCheck, Bell, Bike, CalendarDays, ChartNoAxesColumn, ClipboardList, Flag, FlaskConical, Gauge, History, House, KeyRound, LayoutDashboard, ListChecks, LogOut, Menu, PackageSearch, Settings, Shuffle, Soup, Tags, TrendingDown, Truck, UserRound, Users, X, Store, Wallet, Building2,
 } from 'lucide-react';
 import Brand from '../components/Brand.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
@@ -18,20 +16,20 @@ import { Avatar } from '../components/ui/dashboard.jsx';
 
 const NAV = {
   restaurant: [
-    ['Today', [['', 'Overview', LayoutDashboard], ['handovers', 'Pickup codes', KeyRound]]],
+    ['Today', [['', 'Overview', LayoutDashboard], ['handovers', 'Handovers', KeyRound]]],
     ['Rescue', [['listings', 'Surplus listings', Soup], ['offers', 'NGO offers', ListChecks]]],
     ['Prevention', [['planner', 'Daily planner', TrendingDown], ['food-summary', 'Food summary', ChartNoAxesColumn], ['impact', 'Impact', Activity]]],
-    ['Team', [['riders', 'Food Riders', Bike], ['reports', 'Reports', Flag]]],
+    ['Team', [['reports', 'Reports', Flag]]],
   ],
   caterer: [
     ['Events', [['', 'Agenda', LayoutDashboard], ['events', 'All events', CalendarDays]]],
-    ['Donations', [['listings', 'Donations', Soup], ['offers', 'NGO offers', ListChecks], ['handovers', 'Pickup codes', KeyRound], ['impact', 'Impact', Activity]]],
-    ['Team', [['riders', 'Food Riders', Bike], ['reports', 'Reports', Flag]]],
+    ['Donations', [['listings', 'Donations', Soup], ['offers', 'NGO offers', ListChecks], ['handovers', 'Handovers', KeyRound], ['impact', 'Impact', Activity]]],
+    ['Team', [['reports', 'Reports', Flag]]],
   ],
   ngo: [
     ['Today', [['', 'Overview', LayoutDashboard], ['offers', 'Offers', ListChecks], ['deliveries', 'Deliveries', Truck]]],
-    ['Food', [['food', 'Available food', PackageSearch], ['requests', 'Our requests', ClipboardList]]],
-    ['Organisation', [['riders', 'Food Riders', Bike], ['impact', 'Impact and fairness', Activity], ['reports', 'Reports', Flag]]],
+    ['Food', [['food', 'Available food', PackageSearch], ['requests', 'Our requests', ClipboardList], ['restaurants', 'Restaurants', Store]]],
+    ['Organisation', [['riders', 'Food Riders', Bike], ['payouts', 'Rider pay', Wallet], ['impact', 'Impact and fairness', Activity], ['reports', 'Reports', Flag]]],
   ],
   admin: [
     ['Operations', [['', 'Overview', LayoutDashboard], ['approvals', 'Approvals', BadgeCheck], ['monitoring', 'Monitoring', Gauge], ['reports', 'Reports', Flag]]],
@@ -45,6 +43,7 @@ const RIDER_TABS = [
   ['', 'Home', House],
   ['available', 'Find tasks', PackageSearch],
   ['tasks', 'My tasks', ListChecks],
+  ['organisations', 'My NGOs', Building2],
   ['record', 'My record', BadgeCheck],
   ['profile', 'Profile', UserRound],
 ];

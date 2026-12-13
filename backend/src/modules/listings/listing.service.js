@@ -7,12 +7,14 @@ import { listingQuantities, listingQuantity, LISTING_HOLDING, RELEASABLE } from 
 import { canSeeExactListing, maskLocation } from '../../lib/privacy.js';
 import { ownsListing } from '../../lib/access.js';
 import { badRequest, forbidden, notFound, conflict } from '../../lib/errors.js';
+import { pkTimeLabel } from '../../lib/time.js';
 import { releaseAllocationLocked } from '../allocations/allocation.service.js';
 import { sweepLocked } from '../allocations/sweep.service.js';
 import { triggerMatching } from '../matching/matching.trigger.js';
 import { LOCKED_FIELDS } from './listing.schemas.js';
 import { withAreaFallback } from '../../lib/areas.js';
-import { getCachedNumber } from '../../lib/config.js';
+import { getCachedNumber, getNumber } from '../../lib/config.js';
+import { distanceBetween, prepareRoutes } from '../../lib/geo.js';
 
 export const LISTING_INCLUDE = {
   organisation: { select: { id: true, name: true, type: true, verificationStatus: true } },
@@ -54,6 +56,59 @@ function checkDates({ preparedAt, safeUntil, collectionDeadline }, category, now
   }
 }
 
+// ---------------------------------------------------------------- distance-based collection gap
+
+/**
+ * Minutes that must stay between Collect by and Safe until (item 17): the travel time from
+ * the pickup to the nearest NGO that could take it (road time from OpenStreetMap when
+ * known, otherwise the straight line at AVERAGE_SPEED_KMH) plus HANDOVER_BUFFER_MINUTES.
+ */
+export async function collectionGap(tx, from) {
+  const buffer = await getNumber('HANDOVER_BUFFER_MINUTES', tx);
+  if (from?.latitude == null || from?.longitude == null) return { minutes: buffer, travelMinutes: null, buffer, nearestNgo: null };
+  const speed = await getNumber('AVERAGE_SPEED_KMH', tx);
+  const ngos = await tx.organisation.findMany({
+    where: { type: 'NGO', verificationStatus: 'VERIFIED', blockedAt: null, latitude: { not: null }, longitude: { not: null } },
+    select: { id: true, name: true, latitude: true, longitude: true, serviceRadiusKm: true },
+  });
+  let best = null;
+  for (const n of ngos) {
+    const d = distanceBetween(from, n);
+    if (d.km === null) continue;
+    if (n.serviceRadiusKm != null && d.km > n.serviceRadiusKm) continue; // this NGO would not take it
+    const minutes = d.minutes ?? (d.km / speed) * 60;
+    if (!best || minutes < best.minutes) best = { minutes, ngo: n.name, km: d.km };
+  }
+  const travel = best ? Math.ceil(best.minutes) : 0;
+  return { minutes: travel + buffer, travelMinutes: best ? travel : null, buffer, nearestNgo: best ? { name: best.ngo, km: Math.round(best.km * 10) / 10 } : null };
+}
+
+/**
+ * Fetch road distances from a pickup point to the NGOs BEFORE a transaction (never inside
+ * one): the gap check and the matching engine then use real road times.
+ */
+export async function warmNgoRoutes(from) {
+  if (from?.latitude == null || from?.longitude == null) return;
+  const ngos = await prisma.organisation.findMany({
+    where: { type: 'NGO', verificationStatus: 'VERIFIED', blockedAt: null, latitude: { not: null }, longitude: { not: null } },
+    select: { latitude: true, longitude: true },
+  });
+  await prepareRoutes(ngos.map((n) => [from, n]));
+}
+
+async function checkCollectionGap(tx, data) {
+  const gap = await collectionGap(tx, data);
+  const have = (new Date(data.safeUntil) - new Date(data.collectionDeadline)) / 60_000;
+  if (have < gap.minutes) {
+    const latest = new Date(new Date(data.safeUntil).getTime() - gap.minutes * 60_000);
+    const travel = gap.travelMinutes !== null ? `about ${gap.travelMinutes} min to reach the nearest NGO (${gap.nearestNgo.name}) plus ` : '';
+    throw badRequest(
+      `Collect by must leave time to deliver the food before it stops being safe: ${travel}${gap.buffer} min for the handovers. Set Collect by to ${pkTimeLabel(latest)} or earlier.`,
+      { code: 'COLLECTION_GAP', minimumGapMinutes: gap.minutes, latestCollectBy: latest },
+    );
+  }
+}
+
 // ---------------------------------------------------------------- create
 
 /**
@@ -65,7 +120,13 @@ function checkDates({ preparedAt, safeUntil, collectionDeadline }, category, now
 export async function createListingTx(tx, user, data, { sourceType, organisationId = null, eventId = null }) {
   const category = await tx.foodCategory.findUnique({ where: { id: data.categoryId } });
   if (!category) throw badRequest('Unknown food category');
+  // Restaurants and marquees list from their own category lists (change list item 43)
+  const wanted = sourceType === 'EVENT' ? 'EVENT' : 'RESTAURANT';
+  if (category.scope !== 'ALL' && category.scope !== wanted) {
+    throw badRequest(sourceType === 'EVENT' ? `${category.name} is a restaurant category. Choose one of the event food categories.` : `${category.name} is an event (marquee) category. Choose one of the restaurant categories.`);
+  }
   checkDates(data, category);
+  await checkCollectionGap(tx, data);
   if (eventId) {
     const event = await tx.event.findUnique({ where: { id: eventId }, select: { organisationId: true } });
     if (!event) throw badRequest('Unknown event');
@@ -101,6 +162,7 @@ export async function createListingTx(tx, user, data, { sourceType, organisation
 }
 
 export async function createListing(user, data) {
+  await warmNgoRoutes(data.latitude != null ? data : user.organisation);
   const listing = await prisma.$transaction(async (tx) => {
     // Pick the donor source and default the location from the donor's profile
     let source;
@@ -144,6 +206,13 @@ export async function listListings(user, query) {
     if (query.status) where.status = query.status;
   } else if (user.role === 'NGO' || user.role === 'ADMIN') {
     where.status = query.status || 'OPEN';
+    // Food past its collection deadline or safe time is never shown as available (item 20),
+    // even in the seconds before the sweep marks it expired
+    if (where.status === 'OPEN') {
+      const now = new Date();
+      where.collectionDeadline = { gt: now };
+      where.safeUntil = { gt: now };
+    }
   } else {
     throw forbidden('Food Riders see food through rescue tasks');
   }
@@ -155,7 +224,8 @@ export async function listListings(user, query) {
     const q = qty.get(l.id);
     // NGOs browsing open food only see listings that still have food left
     if (user.role === 'NGO' && l.status === 'OPEN' && q.remaining === 0) continue;
-    views.push(listingView(l, q, await canSeeExactListing(prisma, user, l)));
+    // NGOs see the complete pickup address of available food (item 19): it is a business address
+    views.push(listingView(l, q, user.role === 'NGO' || (await canSeeExactListing(prisma, user, l))));
   }
   return views;
 }
@@ -168,7 +238,7 @@ export async function getListing(user, id) {
     if (!ok) throw forbidden('You can only see listings for tasks you hold');
   }
   const owner = user.role === 'ADMIN' || ownsListing(user, listing);
-  const exact = await canSeeExactListing(prisma, user, listing);
+  const exact = user.role === 'NGO' || (await canSeeExactListing(prisma, user, listing));
 
   // Owners/admins see every allocation; an NGO sees only its own
   const allocWhere = { listingId: id };
@@ -213,7 +283,11 @@ export async function updateListing(user, id, data) {
       }
       const category = await tx.foodCategory.findUnique({ where: { id: data.categoryId ?? listing.categoryId } });
       if (!category) throw badRequest('Unknown food category');
-      checkDates({ preparedAt: data.preparedAt ?? listing.preparedAt, safeUntil: data.safeUntil ?? listing.safeUntil, collectionDeadline: data.collectionDeadline ?? listing.collectionDeadline }, category);
+      const merged = { preparedAt: data.preparedAt ?? listing.preparedAt, safeUntil: data.safeUntil ?? listing.safeUntil, collectionDeadline: data.collectionDeadline ?? listing.collectionDeadline };
+      checkDates(merged, category);
+      if (data.safeUntil !== undefined || data.collectionDeadline !== undefined) {
+        await checkCollectionGap(tx, { ...merged, latitude: data.latitude ?? listing.latitude, longitude: data.longitude ?? listing.longitude });
+      }
     }
 
     const updated = await tx.surplusListing.update({ where: { id }, data, include: LISTING_INCLUDE });

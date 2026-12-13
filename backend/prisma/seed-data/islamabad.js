@@ -167,41 +167,45 @@ export const MANAGER_NAMES = [
   'Hammad Rauf', 'Javeria Ahsan', 'Salman Zia', 'Arooj Fatima', 'Daniyal Kiani',
 ];
 
-// ---------------------------------------------------------------- Food Riders (25)
+// ---------------------------------------------------------------- Food Riders (26)
 // Shown to users as "Food Riders" (role VOLUNTEER in the code). All people are FICTIONAL;
 // CNICs are fake (they start with 99999, which is not a real district code) and only
-// their fingerprint and last 4 digits are stored. Each rider applied to 1 to 3
-// organisations that checked the CNIC; the first approval makes the account VERIFIED.
-// hours: [from, to] in Pakistan time (null = any time). orgs: [slug, membership status, reason?]
+// their fingerprint and last 4 digits are stored. Since 2026-12-13 an admin checks each
+// rider first, then the rider applies to 1 to 3 NGOs (NGOs only), which check the rider in
+// person and accept responsibility; the first NGO approval makes the account VERIFIED.
+// Vehicles: motorbike, car or pickup (bicycles and rickshaws were removed).
+// hours: [from, to] in Pakistan time (null = any time). orgs: [NGO slug, membership status, reason?]
 export const RIDERS = [
   // demo logins: volunteer@ (Hassan), volunteer2@ (Areeba), volunteer-pending@ (Saim)
-  { name: 'Hassan Raza', availability: 'Any time, mostly evenings', area: null, vehicle: 'CAR', capacity: 200, hours: null, onDuty: true, noShows: 0, orgs: [['rizq', 'APPROVED'], ['savour-foods', 'APPROVED'], ['edhi-foundation', 'APPROVED']] },
-  { name: 'Areeba Khan', availability: 'Any time', area: 'F-7', vehicle: 'RICKSHAW', capacity: 120, hours: null, onDuty: true, noShows: 0, orgs: [['robin-hood-army', 'APPROVED'], ['kabul-restaurant', 'APPROVED']] },
-  { name: 'Muhammad Owais', availability: 'Weekday afternoons', area: 'Blue Area', vehicle: 'MOTORBIKE', capacity: 40, hours: [12, 18], onDuty: true, noShows: 0, orgs: [['usmania', 'APPROVED'], ['saylani', 'APPROVED']] },
-  { name: 'Laiba Farooq', availability: 'Evenings', area: 'F-6', vehicle: 'CAR', capacity: 150, hours: [17, 23], onDuty: true, noShows: 0, orgs: [['robin-hood-army', 'APPROVED'], ['tehzeeb-bakers', 'APPROVED']] },
+  { name: 'Hassan Raza', availability: 'Any time, mostly evenings', area: null, vehicle: 'CAR', capacity: 200, hours: null, onDuty: true, noShows: 0, orgs: [['rizq', 'APPROVED'], ['edhi-foundation', 'APPROVED'], ['chhipa', 'APPROVED']] },
+  { name: 'Areeba Khan', availability: 'Any time', area: 'F-7', vehicle: 'PICKUP', capacity: 120, hours: null, onDuty: true, noShows: 0, orgs: [['robin-hood-army', 'APPROVED'], ['sos-village', 'APPROVED']] },
+  { name: 'Muhammad Owais', availability: 'Weekday afternoons', area: 'Blue Area', vehicle: 'MOTORBIKE', capacity: 40, hours: [12, 18], onDuty: true, noShows: 0, orgs: [['saylani', 'APPROVED'], ['alamgir-welfare', 'APPROVED']] },
+  { name: 'Laiba Farooq', availability: 'Evenings', area: 'F-6', vehicle: 'CAR', capacity: 150, hours: [17, 23], onDuty: true, noShows: 0, orgs: [['robin-hood-army', 'APPROVED'], ['red-crescent', 'APPROVED']] },
   { name: 'Abdullah Sheikh', availability: 'Any time', area: null, vehicle: 'MOTORBIKE', capacity: 40, hours: null, onDuty: true, noShows: 1, orgs: [['edhi-foundation', 'APPROVED']] },
-  { name: 'Maryam Tahir', availability: 'Weekends', area: 'G-9', vehicle: 'CAR', capacity: 150, hours: [10, 20], onDuty: false, noShows: 0, orgs: [['karachi-naseeb-biryani', 'APPROVED'], ['chhipa', 'APPROVED']] },
-  { name: 'Ibrahim Malik', availability: 'Late nights (after 10 pm)', area: 'F-8', vehicle: 'MOTORBIKE', capacity: 40, hours: [22, 6], onDuty: true, noShows: 0, orgs: [['rizq', 'APPROVED'], ['butt-karahi-f8', 'APPROVED'], ['dilli-darwaza', 'PENDING']] },
-  { name: 'Noor Fatima', availability: 'Evenings', area: 'I-8', vehicle: 'RICKSHAW', capacity: 120, hours: [17, 23], onDuty: true, noShows: 0, orgs: [['habibi-i8', 'APPROVED'], ['saylani', 'APPROVED'], ['chhipa', 'APPROVED']] },
-  { name: 'Zain Ul Abideen', availability: 'Weekday mornings', area: 'G-10', vehicle: 'BICYCLE', capacity: 20, hours: [7, 13], onDuty: false, noShows: 2, orgs: [['akhuwat', 'APPROVED']] },
-  { name: 'Eman Rizwan', availability: 'Weekends', area: 'F-10', vehicle: 'CAR', capacity: 150, hours: null, onDuty: true, noShows: 0, orgs: [['student-biryani', 'APPROVED'], ['sos-village', 'APPROVED']] },
-  { name: 'Saim Javed', availability: 'Evenings', area: null, vehicle: 'MOTORBIKE', capacity: 40, hours: null, onDuty: false, noShows: 0, orgs: [['savour-foods', 'PENDING'], ['edhi-foundation', 'PENDING']] },
-  { name: 'Alishba Noor', availability: 'Any time', area: 'G-11', vehicle: 'BICYCLE', capacity: 20, hours: null, onDuty: false, noShows: 0, orgs: [['rizq', 'REJECTED', 'We need riders with a motorbike or car for our evening runs'], ['akhuwat', 'PENDING']] },
-  { name: 'Ayan Qureshi', availability: 'Evenings', area: 'E-11', vehicle: 'CAR', capacity: 150, hours: [16, 0], onDuty: true, noShows: 0, orgs: [['margalla-grande', 'APPROVED'], ['monal-marquee', 'APPROVED'], ['saylani', 'APPROVED']] },
-  { name: 'Mahrukh Ali', availability: 'Weekends', area: 'Bahria Town Phase 7', vehicle: 'RICKSHAW', capacity: 120, hours: null, onDuty: true, noShows: 0, orgs: [['bbq-tonight-bahria', 'APPROVED'], ['bahria-community-kitchen', 'APPROVED']] },
-  { name: 'Shayan Akhtar', availability: 'Any time', area: 'DHA Phase 2', vehicle: 'CAR', capacity: 150, hours: null, onDuty: true, noShows: 0, orgs: [['zarrar-banquet', 'APPROVED'], ['capital-banquet', 'APPROVED'], ['dha-welfare-dastarkhwan', 'APPROVED']] },
-  { name: 'Hamza Iqbal', availability: 'Afternoons', area: 'Saddar, Rawalpindi', vehicle: 'MOTORBIKE', capacity: 40, hours: [11, 19], onDuty: true, noShows: 0, orgs: [['savour-foods-pindi', 'APPROVED'], ['butt-karahi-saddar', 'APPROVED']] },
-  { name: 'Ayesha Siddiqui', availability: 'Evenings', area: 'Satellite Town, Rawalpindi', vehicle: 'RICKSHAW', capacity: 120, hours: [16, 23], onDuty: true, noShows: 0, orgs: [['jazeera-foods', 'APPROVED'], ['refreshment-center', 'APPROVED']] },
-  { name: 'Usman Ghani', availability: 'Early mornings (nashta time)', area: 'Kartarpura, Rawalpindi', vehicle: 'MOTORBIKE', capacity: 40, hours: [5, 11], onDuty: true, noShows: 0, orgs: [['kala-khan-nihari', 'APPROVED'], ['sufi-jee-nashta', 'APPROVED']] },
-  { name: 'Hira Aslam', availability: 'Evenings', area: 'Stadium Road, Rawalpindi', vehicle: 'CAR', capacity: 150, hours: [17, 0], onDuty: true, noShows: 0, orgs: [['habibi-pindi', 'APPROVED'], ['butt-karahi-stadium', 'APPROVED']] },
-  { name: 'Bilal Ahmed', availability: 'Any time', area: 'PWD, Rawalpindi', vehicle: 'MOTORBIKE', capacity: 40, hours: null, onDuty: true, noShows: 0, orgs: [['tandoori-pwd', 'APPROVED'], ['dha-welfare-dastarkhwan', 'APPROVED']] },
-  { name: 'Sana Javaid', availability: 'Weekends and evenings', area: 'Bahria Town Phase 4', vehicle: 'CAR', capacity: 150, hours: null, onDuty: true, noShows: 0, orgs: [['amir-shinwari', 'APPROVED'], ['khiva-revolving', 'APPROVED'], ['rubaish-marquee', 'APPROVED']] },
-  { name: 'Talha Mehmood', availability: 'Wedding nights', area: 'Islamabad Expressway', vehicle: 'RICKSHAW', capacity: 120, hours: [18, 2], onDuty: false, noShows: 0, orgs: [['fortress-marquee', 'APPROVED'], ['empire-marquee', 'APPROVED']] },
-  { name: 'Zoya Imran', availability: 'Afternoons', area: 'G-6', vehicle: 'BICYCLE', capacity: 20, hours: [12, 18], onDuty: true, noShows: 0, orgs: [['jahangir-melody', 'APPROVED'], ['thali', 'APPROVED']] },
-  // Suspended by one organisation (still works for another): shows that a suspension is per organisation
-  { name: 'Danish Raza', availability: 'Evenings', area: 'F-11', vehicle: 'MOTORBIKE', capacity: 40, hours: null, onDuty: true, noShows: 1, orgs: [['cheema-chattha', 'SUSPENDED', 'Arrived 40 minutes late twice this week'], ['sos-village', 'APPROVED']] },
-  // Blocked by an admin everywhere (account REJECTED), although an organisation had approved her
+  { name: 'Maryam Tahir', availability: 'Weekends', area: 'G-9', vehicle: 'CAR', capacity: 150, hours: [10, 20], onDuty: false, noShows: 0, orgs: [['chhipa', 'APPROVED'], ['roshni-orphanage', 'APPROVED']] },
+  { name: 'Ibrahim Malik', availability: 'Late nights (after 10 pm)', area: 'F-8', vehicle: 'MOTORBIKE', capacity: 40, hours: [22, 6], onDuty: true, noShows: 0, orgs: [['rizq', 'APPROVED'], ['meso-pakistan', 'APPROVED'], ['akhuwat', 'PENDING']] },
+  { name: 'Noor Fatima', availability: 'Evenings', area: 'I-8', vehicle: 'PICKUP', capacity: 120, hours: [17, 23], onDuty: true, noShows: 0, orgs: [['saylani', 'APPROVED'], ['chhipa', 'APPROVED'], ['roshni-orphanage', 'APPROVED']] },
+  { name: 'Zain Ul Abideen', availability: 'Weekday mornings', area: 'G-10', vehicle: 'MOTORBIKE', capacity: 20, hours: [7, 13], onDuty: false, noShows: 2, orgs: [['akhuwat', 'APPROVED']] },
+  { name: 'Eman Rizwan', availability: 'Weekends', area: 'F-10', vehicle: 'CAR', capacity: 150, hours: null, onDuty: true, noShows: 0, orgs: [['sos-village', 'APPROVED'], ['meso-pakistan', 'APPROVED']] },
+  { name: 'Saim Javed', availability: 'Evenings', area: null, vehicle: 'MOTORBIKE', capacity: 40, hours: null, onDuty: false, noShows: 0, orgs: [['rizq', 'PENDING'], ['edhi-foundation', 'PENDING']] },
+  { name: 'Alishba Noor', availability: 'Any time', area: 'G-11', vehicle: 'MOTORBIKE', capacity: 20, hours: null, onDuty: false, noShows: 0, orgs: [['rizq', 'REJECTED', 'We need riders with a car for our evening runs'], ['akhuwat', 'PENDING']] },
+  { name: 'Ayan Qureshi', availability: 'Evenings', area: 'E-11', vehicle: 'CAR', capacity: 150, hours: [16, 0], onDuty: true, noShows: 0, orgs: [['saylani', 'APPROVED'], ['margalla-old-age-home', 'APPROVED']] },
+  { name: 'Mahrukh Ali', availability: 'Weekends', area: 'Bahria Town Phase 7', vehicle: 'PICKUP', capacity: 120, hours: null, onDuty: true, noShows: 0, orgs: [['bahria-community-kitchen', 'APPROVED']] },
+  { name: 'Shayan Akhtar', availability: 'Any time', area: 'DHA Phase 2', vehicle: 'CAR', capacity: 150, hours: null, onDuty: true, noShows: 0, orgs: [['dha-welfare-dastarkhwan', 'APPROVED'], ['bahria-dastarkhwan', 'APPROVED']] },
+  { name: 'Hamza Iqbal', availability: 'Afternoons', area: 'Saddar, Rawalpindi', vehicle: 'MOTORBIKE', capacity: 40, hours: [11, 19], onDuty: true, noShows: 0, orgs: [['expressway-langar', 'APPROVED'], ['bahria-dastarkhwan', 'APPROVED']] },
+  { name: 'Ayesha Siddiqui', availability: 'Evenings', area: 'Satellite Town, Rawalpindi', vehicle: 'PICKUP', capacity: 120, hours: [16, 23], onDuty: true, noShows: 0, orgs: [['expressway-langar', 'APPROVED']] },
+  { name: 'Usman Ghani', availability: 'Early mornings (nashta time)', area: 'Kartarpura, Rawalpindi', vehicle: 'MOTORBIKE', capacity: 40, hours: [5, 11], onDuty: true, noShows: 0, orgs: [['expressway-langar', 'APPROVED']] },
+  { name: 'Hira Aslam', availability: 'Evenings', area: 'Stadium Road, Rawalpindi', vehicle: 'CAR', capacity: 150, hours: [17, 0], onDuty: true, noShows: 0, orgs: [['bahria-dastarkhwan', 'APPROVED'], ['expressway-langar', 'APPROVED']] },
+  { name: 'Bilal Ahmed', availability: 'Any time', area: 'PWD, Rawalpindi', vehicle: 'MOTORBIKE', capacity: 40, hours: null, onDuty: true, noShows: 0, orgs: [['dha-welfare-dastarkhwan', 'APPROVED'], ['bahria-community-kitchen', 'APPROVED']] },
+  { name: 'Sana Javaid', availability: 'Weekends and evenings', area: 'Bahria Town Phase 4', vehicle: 'CAR', capacity: 150, hours: null, onDuty: true, noShows: 0, orgs: [['bahria-community-kitchen', 'APPROVED'], ['dha-welfare-dastarkhwan', 'APPROVED']] },
+  { name: 'Talha Mehmood', availability: 'Wedding nights', area: 'Islamabad Expressway', vehicle: 'PICKUP', capacity: 120, hours: [18, 2], onDuty: false, noShows: 0, orgs: [['expressway-langar', 'APPROVED'], ['bahria-dastarkhwan', 'APPROVED']] },
+  { name: 'Zoya Imran', availability: 'Afternoons', area: 'G-6', vehicle: 'MOTORBIKE', capacity: 20, hours: [12, 18], onDuty: true, noShows: 0, orgs: [['red-crescent', 'APPROVED'], ['thali', 'APPROVED']] },
+  // Suspended by one NGO (still rides for another): shows that a suspension is per NGO
+  { name: 'Danish Raza', availability: 'Evenings', area: 'F-11', vehicle: 'MOTORBIKE', capacity: 40, hours: null, onDuty: true, noShows: 1, orgs: [['noor-shelter', 'SUSPENDED', 'Arrived 40 minutes late twice this week'], ['sos-village', 'APPROVED']] },
+  // Blocked by an admin everywhere (account REJECTED), although an NGO had approved her
   { name: 'Kiran Shah', availability: 'Any time', area: 'G-13', vehicle: 'CAR', capacity: 150, hours: null, onDuty: false, noShows: 3, blocked: true, orgs: [['saylani', 'APPROVED']] },
+  // New sign-up waiting for the admin's first check (cannot apply to NGOs yet)
+  { name: 'Faraz Ahmed', availability: 'Evenings', area: 'G-8', vehicle: 'MOTORBIKE', capacity: 40, hours: null, onDuty: false, noShows: 0, adminPending: true, orgs: [] },
 ];
 
 // Menu items by restaurant style: [name, category name, typical daily sales]
@@ -213,11 +217,12 @@ export const MENUS = {
   bbq: [['Chicken Tikka', 'Barbecue and kababs', 90], ['Seekh Kabab', 'Barbecue and kababs', 110], ['Chicken Karahi', 'Cooked meals', 70], ['Naan', 'Bread and bakery', 280]],
   biryani: [['Chicken Biryani', 'Rice and biryani', 160], ['Beef Pulao', 'Rice and biryani', 90], ['Shami Kabab', 'Barbecue and kababs', 80], ['Raita', 'Salads and raita', 120]],
   nashta: [['Halwa Puri', 'Breakfast items', 150], ['Beef Nihari', 'Nihari and haleem', 90], ['Chicken Haleem', 'Nihari and haleem', 70], ['Chana', 'Lentils and vegetable dishes', 110], ['Khamiri Roti', 'Bread and bakery', 250]],
-  // marquees / caterers: a typical Pakistani wedding / banquet menu (planned per event)
+  // marquees / caterers: traditional Pakistani event food, in the EVENT categories (decided
+  // 2026-12-13: marquees use their own categories, not the restaurant ones). Planned per event.
   marquee: [
-    ['Chicken Biryani', 'Rice and biryani', 0], ['Mutton Qorma', 'Cooked meals', 0], ['Chicken Tikka and Seekh Kabab', 'Barbecue and kababs', 0],
-    ['Naan and Roghni Naan', 'Bread and bakery', 0], ['Mixed Sabzi', 'Lentils and vegetable dishes', 0], ['Salad and Raita', 'Salads and raita', 0],
-    ['Zarda and Kheer', 'Sweets and desserts', 0], ['Fresh Fruit', 'Fruit and vegetables', 0], ['Soft Drinks and Mineral Water', 'Drinks and juices', 0],
+    ['Chicken Biryani', 'Biryani and pulao', 0], ['Mutton Qorma', 'Qorma and salan', 0], ['Chicken Tikka and Seekh Kabab', 'Tikka and kababs', 0],
+    ['Naan and Roghni Naan', 'Naan and roti', 0], ['Chicken Manchurian and Fried Rice', 'Chinese food', 0], ['Fish Pakora and Samosa', 'Starters and snacks', 0],
+    ['Zarda and Kheer', 'Mithai and desserts', 0], ['Salad and Raita', 'Raita and salad', 0], ['Soft Drinks and Mineral Water', 'Beverages', 0],
   ],
 };
 

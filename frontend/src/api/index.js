@@ -1,12 +1,13 @@
 // Every backend endpoint the front-end uses, grouped by module. Paths and bodies
 // follow backend/src/modules/*/*.routes.js. Each function returns the useful part
 // of the response.
-import { get, patch, post, put } from './client.js';
+import { API_URL, get, getToken, patch, post, put, request } from './client.js';
 
 const pick = (key) => (data) => data[key];
 
 export const authApi = {
-  login: (email, password) => post('/auth/login', { email, password }),
+  // portal: the login page used (RESTAURANT, MARQUEE_CATERER, NGO, VOLUNTEER, ADMIN); optional
+  login: (email, password, portal) => post('/auth/login', portal ? { email, password, portal } : { email, password }),
   register: (body) => post('/auth/register', body),
   me: () => get('/auth/me').then(pick('user')),
   updateMe: (body) => patch('/auth/me', body).then(pick('user')),
@@ -15,8 +16,25 @@ export const authApi = {
 
 export const publicApi = {
   areas: () => get('/areas').then(pick('areas')),
-  categories: () => get('/categories').then(pick('categories')),
+  // forWho: 'RESTAURANT' or 'EVENT' (marquees) for the donor's own list; omit for all (NGOs)
+  categories: (forWho) => get('/categories', forWho ? { for: forWho } : undefined).then(pick('categories')),
   ngos: (query) => get('/ngos', query),
+  restaurants: (query) => get('/public/restaurants', query),
+  fares: () => get('/public/fares').then(pick('fares')),
+  reasons: () => get('/public/reasons'),
+};
+
+// Uploaded files: certificate, CNIC and face pictures, driving licence, vehicle papers
+export const documentApi = {
+  upload: (body) => post('/documents', body).then(pick('document')),
+  mine: () => get('/documents/mine').then(pick('documents')),
+  // The file needs the login token, so it is fetched and shown through an object URL
+  fileUrl: async (id) => {
+    const res = await fetch(`${API_URL}/documents/${id}/file`, { method: 'GET', headers: { Authorization: `Bearer ${getToken()}` } });
+    if (!res.ok) throw new Error('This document cannot be opened');
+    const blob = typeof res.blob === 'function' ? await res.blob() : new Blob([]);
+    return URL.createObjectURL(blob);
+  },
 };
 
 export const categoryApi = {
@@ -56,11 +74,18 @@ export const taskApi = {
   myTrips: () => get('/tasks/trips/mine').then(pick('trips')),
   mine: (status) => get('/tasks/mine', { status }).then(pick('tasks')),
   get: (id) => get(`/tasks/${id}`).then(pick('task')),
+  route: (id) => get(`/tasks/${id}/route`).then(pick('route')),
   claim: (id) => post(`/tasks/${id}/claim`),
   claimTrip: (ngoId, taskIds) => post(`/tasks/trips/${ngoId}/claim`, { taskIds }),
-  unclaim: (id) => post(`/tasks/${id}/unclaim`),
-  pickup: (id, code, quantity) => post(`/tasks/${id}/pickup`, { code, quantity }),
-  deliver: (id, code, quantity) => post(`/tasks/${id}/deliver`, { code, quantity }),
+  // A reason is required: { reasonCode, note? } from publicApi.reasons().riderCancellation
+  unclaim: (id, reason) => post(`/tasks/${id}/unclaim`, reason),
+  // stop: 'PICKUP' (makes the pickup code) or 'DROPOFF' (makes the delivery code)
+  arrived: (id, stop) => post(`/tasks/${id}/arrived`, { stop }).then(pick('task')),
+  // extra: { reasonCode?, note? } when fewer servings than expected
+  pickup: (id, code, quantity, extra = {}) => post(`/tasks/${id}/pickup`, { code, quantity, ...extra }),
+  pickupCount: (id, quantity, extra = {}) => post(`/tasks/${id}/pickup/count`, { quantity, ...extra }),
+  deliver: (id, code, quantity, extra = {}) => post(`/tasks/${id}/deliver`, { code, quantity, ...extra }),
+  deliveryCount: (id, quantity, extra = {}) => post(`/tasks/${id}/delivery/count`, { quantity, ...extra }),
   rejectQuality: (id, reason) => post(`/tasks/${id}/reject-quality`, { reason }),
   rating: (id) => get(`/tasks/${id}/rating`).then(pick('rating')),
   rate: (id, body) => post(`/tasks/${id}/rating`, body).then(pick('rating')),
@@ -74,10 +99,20 @@ export const riderApi = {
   leave: (membershipId) => post(`/riders/applications/${membershipId}/leave`),
   setDuty: (onDuty) => patch('/riders/me/duty', { onDuty }),
   myRecord: () => get('/riders/me/record').then(pick('record')),
+  myStatus: () => get('/riders/me/status').then(pick('status')),
+  setLocation: (latitude, longitude) => patch('/riders/me/location', { latitude, longitude }),
+  earnings: () => get('/riders/me/earnings').then(pick('earnings')),
+  vehicles: () => get('/riders/me/vehicles').then(pick('vehicles')),
+  addVehicle: (body) => post('/riders/me/vehicles', body).then(pick('vehicle')),
+  activateVehicle: (id) => post(`/riders/me/vehicles/${id}/activate`).then(pick('vehicle')),
+  removeVehicle: (id) => request('DELETE', `/riders/me/vehicles/${id}`),
   // organisation side
   organisationRiders: (status) => get('/riders/organisation', { status }).then(pick('riders')),
   decide: (membershipId, body) => patch(`/riders/organisation/${membershipId}`, body),
   myOrganisationRating: () => get('/riders/organisation/rating').then(pick('rating')),
+  terms: () => get('/riders/organisation/terms').then(pick('terms')),
+  payouts: (paid) => get('/riders/organisation/payouts', paid === undefined ? undefined : { paid: String(paid) }),
+  markPaid: (taskIds) => post('/riders/organisation/payouts/pay', { taskIds }),
 };
 
 export const reportApi = {
@@ -104,6 +139,9 @@ export const foodApi = {
   saveActuals: (body) => patch('/food/records/actuals', body).then(pick('record')),
   records: (query) => get('/food/records', query).then(pick('records')),
   summary: (days) => get('/food/summary', { days }),
+  exceptions: (query) => get('/food/exceptions', query),
+  addException: (body) => post('/food/exceptions', body).then(pick('exception')),
+  removeException: (id) => request('DELETE', `/food/exceptions/${id}`),
 };
 
 export const eventApi = {
@@ -113,6 +151,8 @@ export const eventApi = {
   update: (id, body) => patch(`/events/${id}`, body).then(pick('event')),
   complete: (id) => post(`/events/${id}/complete`),
   leftovers: (id, body) => post(`/events/${id}/leftovers`, body),
+  types: (guests) => get('/events/types', guests ? { guests } : undefined).then(pick('types')),
+  suggestedMenu: (id, eventType) => post(`/events/${id}/suggested-menu`, eventType ? { eventType } : {}).then(pick('event')),
 };
 
 export const insightApi = {
@@ -122,8 +162,16 @@ export const insightApi = {
 
 export const adminApi = {
   verifications: (status) => get('/admin/verifications', { status }),
-  setOrganisation: (id, status) => patch(`/admin/organisations/${id}/verification`, { status }),
-  setRider: (id, status, resetNoShows) => patch(`/admin/volunteers/${id}/verification`, resetNoShows ? { status, resetNoShows } : { status }),
+  // extra: { reasonCode, note? } when rejecting (reasons from adminApi.reasons())
+  setOrganisation: (id, status, extra = {}) => patch(`/admin/organisations/${id}/verification`, { status, ...extra }),
+  setRider: (id, status, extra = {}) => patch(`/admin/volunteers/${id}/verification`, { status, ...extra }),
+  reasons: () => get('/admin/reasons'),
+  organisation: (id) => get(`/admin/organisations/${id}`).then(pick('organisation')),
+  volunteer: (id) => get(`/admin/volunteers/${id}`).then(pick('volunteer')),
+  setLicence: (id, body) => patch(`/admin/organisations/${id}/licence`, body).then(pick('organisation')),
+  warmMaps: (geocode) => post('/admin/maps/warm', geocode ? { geocode: true } : {}).then(pick('maps')),
+  mapsStatus: () => get('/admin/maps/warm').then(pick('maps')),
+  setBlocked: (id, blocked, reason) => patch(`/admin/organisations/${id}/block`, reason ? { blocked, reason } : { blocked }).then(pick('organisation')),
   users: (query) => get('/admin/users', query).then(pick('users')),
   setUserActive: (id, active) => patch(`/admin/users/${id}/active`, { active }),
   reliability: (role) => get('/admin/reliability', { role }).then(pick('scores')),

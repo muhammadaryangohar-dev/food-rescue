@@ -1,4 +1,6 @@
-// Food waiting to leave the donor, with the pickup code to say at the door.
+// Food waiting to leave the donor. Since 2026-12-13 the collector presses "I have arrived"
+// and shows a pickup code on their screen; the restaurant enters it in the task to hand over
+// the food. (Older tasks still show the restaurant's own code here.)
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { KeyRound } from 'lucide-react';
@@ -7,7 +9,7 @@ import { useAuth } from '../../context/AuthContext.jsx';
 import { useApi, useTitle } from '../../hooks/useApi.js';
 import { basePath } from '../../lib/routes.js';
 import { dateTime } from '../../lib/format.js';
-import { Async, DataTable, EmptyState, PageHeader, Panel, Status, Tabs, Urgency } from '../../components/ui/index.jsx';
+import { Async, DataTable, EmptyState, PageHeader, Panel, Status, Tabs, Tag, Urgency } from '../../components/ui/index.jsx';
 import { HandoverRow } from '../../components/domain/Handover.jsx';
 import JourneyTrail from '../../components/domain/JourneyTrail.jsx';
 
@@ -25,9 +27,10 @@ export function PickupBoard({ tasks, base }) {
           code={t.codes.pickupCode}
           kind="pickup"
           to={`${base}/tasks/${t.id}`}
-          linkLabel="Open task"
+          linkLabel={t.handoverStep === 'AT_RESTAURANT' ? 'Enter the code' : 'Open task'}
         >
           <Urgency hoursLeft={t.hoursLeft} nearExpiry={t.nearExpiry} />
+          {t.handoverStep === 'AT_RESTAURANT' && <Tag tone="warn">Collector is here: enter their code</Tag>}
           {t.status === 'LOCKED' && <Status value="LOCKED" />}
         </HandoverRow>
       ))}
@@ -38,14 +41,14 @@ export function PickupBoard({ tasks, base }) {
 export const awaitingPickup = (tasks) => tasks.filter((t) => ['OPEN', 'CLAIMED', 'LOCKED'].includes(t.status) && t.allocation.status === 'ACCEPTED');
 
 export default function Handovers() {
-  useTitle('Pickup codes');
+  useTitle('Handovers');
   const { user } = useAuth();
   const base = basePath(user);
   const query = useApi(() => taskApi.mine(), [], { poll: 25_000 });
   const [tab, setTab] = useState('waiting');
   return (
     <>
-      <PageHeader title="Pickup codes" description="Say the code to the collector only when they are at your door and take the food. Never send it ahead." />
+      <PageHeader title="Handovers" description="When a collector arrives they show you a pickup code on their screen. Open the task, enter the code and how many servings you hand over." />
       <Async query={query} loadingLabel="Loading handovers">
         {(tasks) => {
           const waiting = awaitingPickup(tasks);
@@ -54,7 +57,7 @@ export default function Handovers() {
           return (
             <>
               <div className="mb-4"><Tabs value={tab} onChange={setTab} options={[['waiting', 'Waiting for pickup', waiting.length], ['moving', 'On the way', moving.length], ['past', 'Finished', past.length]]} /></div>
-              {tab === 'waiting' && (waiting.length ? <Panel pad={false} className="overflow-hidden"><PickupBoard tasks={waiting} base={base} /></Panel> : <EmptyState icon={KeyRound} title="Nothing waiting for pickup">When an NGO accepts your food, its pickup code appears here.</EmptyState>)}
+              {tab === 'waiting' && (waiting.length ? <Panel pad={false} className="overflow-hidden"><PickupBoard tasks={waiting} base={base} /></Panel> : <EmptyState icon={KeyRound} title="Nothing waiting for pickup">When an NGO accepts your food, it appears here until the collector picks it up.</EmptyState>)}
               {tab !== 'waiting' && (
                 <DataTable key={tab} rows={tab === 'moving' ? moving : past} empty={<EmptyState compact title="Nothing here" />} columns={[
                   { header: 'Food', cell: (t) => <Link className="link" to={`${base}/tasks/${t.id}`}>{t.allocation.listing.description}</Link> },

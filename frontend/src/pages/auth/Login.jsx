@@ -1,12 +1,18 @@
 // The "Log in" side of the sign-in card.
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowRight } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
-import { Button, Field, FormError, Input, Notice, PasswordInput } from '../../components/ui/index.jsx';
+import { Button, Field, FormError, Input, Notice, PasswordInput, Tabs } from '../../components/ui/index.jsx';
+
+// One login page per role (change list item 5): the API refuses an account on the wrong page
+const PORTALS = [['RESTAURANT', 'Restaurant'], ['MARQUEE_CATERER', 'Marquee'], ['NGO', 'NGO'], ['VOLUNTEER', 'Food Rider'], ['ADMIN', 'Admin']];
 
 export default function LoginForm({ active }) {
   const { login, notice } = useAuth();
+  const [params, setParams] = useSearchParams();
+  const portal = PORTALS.some(([p]) => p === params.get('portal')) ? params.get('portal') : 'RESTAURANT';
+  const setPortal = (p) => setParams((prev) => { const next = new URLSearchParams(prev); next.set('portal', p); return next; }, { replace: true });
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [errors, setErrors] = useState({});
@@ -24,8 +30,9 @@ export default function LoginForm({ active }) {
     setPending(true);
     setError(null);
     try {
-      await login(email.trim(), password); // the card redirects once the user is known
+      await login(email.trim(), password, portal); // the card redirects once the user is known
     } catch (err) {
+      // Keep what was typed (item 4): only the server's message is shown
       setError(err);
       setPending(false);
     }
@@ -37,6 +44,7 @@ export default function LoginForm({ active }) {
       <p className="text-ink-soft mt-2">Good to see you again. Your next rescue could be waiting.</p>
       {notice && <Notice tone="warn" className="mt-5" role="status">{notice}</Notice>}
       <form onSubmit={submit} noValidate className="mt-7 grid gap-4">
+        <Tabs label="Log in as" value={portal} onChange={setPortal} options={PORTALS} />
         <FormError error={error} />
         <Field label="Email" error={errors.email}><Input type="email" autoComplete="email" placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
         <Field label="Password" error={errors.password}><PasswordInput autoComplete="current-password" placeholder="Your password" value={password} onChange={(e) => setPassword(e.target.value)} /></Field>

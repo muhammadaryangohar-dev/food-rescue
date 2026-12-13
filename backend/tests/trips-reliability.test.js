@@ -28,7 +28,7 @@ const listingFor = async (email, { quantity = 40, safeHours = 4, deadlineHours =
 async function releaseActive(email) {
   const rider = await user(email);
   const held = await prisma.rescueTask.findMany({ where: { volunteerId: rider.volunteerProfile.id, status: 'CLAIMED' } });
-  for (const t of held) await unclaimTask(rider, t.id);
+  for (const t of held) await unclaimTask(rider, t.id, { reasonCode: 'CLAIMED_BY_MISTAKE' });
 }
 
 const notices = (email, type) => prisma.notification.count({ where: { type, user: { email } } });
@@ -109,8 +109,11 @@ describe('combined pickup trip for pooled food', () => {
       const a = await createAllocation({ listingId: l.id, requestId: r.id, quantity: q });
       await acceptAllocation(ngo2, a.id);
     }
-    const res = await request(app).get('/api/tasks/trips').set(auth(await login('volunteer@foodrescue.test')));
+    // Riders see only their own NGOs' trips: Areeba (volunteer2) rides for Robin Hood Army, Hassan does not
+    const res = await request(app).get('/api/tasks/trips').set(auth(await login('volunteer2@foodrescue.test')));
     expect(res.status).toBe(200);
+    const notMine = await request(app).get('/api/tasks/trips').set(auth(await login('volunteer@foodrescue.test')));
+    expect(notMine.body.trips.find((t) => t.requestIds.includes(r.id))).toBeUndefined();
     trip = res.body.trips.find((t) => t.requestIds.includes(r.id));
     expect(trip.ngoId).toBe(ngo2.organisationId);
     expect(trip).toMatchObject({ categories: ['Cooked meals'], fullMeal: false });
@@ -127,7 +130,7 @@ describe('combined pickup trip for pooled food', () => {
   });
 
   it('claiming the trip claims every task at once; a second volunteer gets 409', async () => {
-    const res = await request(app).post(`/api/tasks/trips/${trip.ngoId}/claim`).set(auth(await login('volunteer@foodrescue.test'))).send({ taskIds: trip.taskIds });
+    const res = await request(app).post(`/api/tasks/trips/${trip.ngoId}/claim`).set(auth(await login('volunteer2@foodrescue.test'))).send({ taskIds: trip.taskIds });
     expect(res.status).toBe(200);
     expect(res.body.trip.stops.filter((s) => s.type === 'PICKUP').every((s) => s.task.status === 'CLAIMED')).toBe(true);
     expect(res.body.trip.stops[0].task.allocation.listing.address).toBeTruthy(); // claimed: exact address visible
@@ -136,10 +139,10 @@ describe('combined pickup trip for pooled food', () => {
     const [first, second] = trip.taskIds.map((id) => tasks.find((t) => t.id === id));
     expect(second.claimDeadline.getTime()).toBeGreaterThanOrEqual(first.claimDeadline.getTime());
 
-    const again = await request(app).post(`/api/tasks/trips/${trip.ngoId}/claim`).set(auth(await login('volunteer2@foodrescue.test'))).send({ taskIds: trip.taskIds });
+    const again = await request(app).post(`/api/tasks/trips/${trip.ngoId}/claim`).set(auth(await login('volunteer@foodrescue.test'))).send({ taskIds: trip.taskIds });
     expect(again.status).toBe(409);
 
-    const mine = await request(app).get('/api/tasks/trips/mine').set(auth(await login('volunteer@foodrescue.test')));
+    const mine = await request(app).get('/api/tasks/trips/mine').set(auth(await login('volunteer2@foodrescue.test')));
     expect(mine.body.trips.find((t) => t.ngoId === trip.ngoId).stops).toHaveLength(3);
   });
 
@@ -154,7 +157,7 @@ describe('combined pickup trip for pooled food', () => {
       const a = await createAllocation({ listingId: l.id, requestId: r.id, quantity: 20 });
       taskIds.push((await acceptAllocation(ngo, a.id)).task.id);
     }
-    const v2 = await login('volunteer2@foodrescue.test');
+    const v2 = await login('ibrahim-malik@foodrescue.test'); // also rides for Rizq
     expect((await request(app).post(`/api/tasks/${taskIds[1]}/claim`).set(auth(v2))).status).toBe(200);
 
     const res = await request(app).post(`/api/tasks/trips/${ngo.organisationId}/claim`).set(auth(await login('volunteer@foodrescue.test'))).send({ taskIds });
@@ -167,7 +170,7 @@ describe('combined pickup trip for pooled food', () => {
 describe('full-meal trip: one NGO, several categories, several kitchens', () => {
   it('rice, karahi and naan requests of one NGO filled by three kitchens become ONE trip', async () => {
     await releaseActive('volunteer@foodrescue.test');
-    const ngo2 = await user('saylani@foodrescue.test'); // Saylani: no other open tasks in this file
+    const ngo2 = await user('chhipa@foodrescue.test'); // Chhipa: Hassan rides for it; no other open tasks in this file
     const parts = [
       ['restaurant@foodrescue.test', 2, 'Rice and biryani'], // Savour Foods: pulao
       ['usmania@foodrescue.test', 1, 'Cooked meals'], // Usmania: karahi
@@ -176,7 +179,7 @@ describe('full-meal trip: one NGO, several categories, several kitchens', () => 
     const requestIds = [];
     for (const [email, categoryId] of parts) {
       const listing = await listingFor(email, { quantity: 30, categoryId });
-      const r = await makeRequest({ quantity: 20, categoryId, email: 'saylani@foodrescue.test', requiredHours: 4 });
+      const r = await makeRequest({ quantity: 20, categoryId, email: 'chhipa@foodrescue.test', requiredHours: 4 });
       requestIds.push(r.id);
       const a = await createAllocation({ listingId: listing.id, requestId: r.id, quantity: 20 });
       await acceptAllocation(ngo2, a.id);

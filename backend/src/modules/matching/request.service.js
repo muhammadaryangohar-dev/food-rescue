@@ -68,7 +68,7 @@ export async function listRequests(user, { status }) {
   if (status) where.status = status;
   if (user.role === 'NGO') where.ngoId = user.organisationId;
   else if (user.role !== 'ADMIN') throw forbidden('Only NGOs and admins can view requests');
-  const requests = await prisma.nGORequest.findMany({ where, include: REQUEST_INCLUDE, orderBy: [{ status: 'asc' }, { requiredBy: 'asc' }], take: 200 });
+  const requests = await prisma.nGORequest.findMany({ where, include: REQUEST_INCLUDE, orderBy: [{ status: 'asc' }, { createdAt: 'desc' }], take: 200 }); // newest first (item 23)
   const qty = await requestQuantities(prisma, requests);
   return requests.map((r) => ({ ...r, quantities: qty.get(r.id) }));
 }
@@ -171,12 +171,19 @@ export async function getMatchDecisions(user, id) {
   const offered = await prisma.allocation.findMany({ where: { requestId: id, listingId: { in: rows.map((r) => r.listingId) } }, select: { listingId: true, status: true, quantity: true } });
   const offerByListing = new Map(offered.map((a) => [a.listingId, a]));
 
+  // An offer counts as "offered" only when this run made or kept it. An older offer that the
+  // NGO rejected or let expire is shown separately (item 26: the badge said "Offered" while
+  // the text said "Not offered")
+  const LIVE = ['PROPOSED', 'ACCEPTED', 'PICKED_UP', 'DELIVERED'];
   const decisions = rows.map((d) => {
-    const offer = offerByListing.get(d.listingId);
+    const found = offerByListing.get(d.listingId);
+    const offer = found && d.eligible && LIVE.includes(found.status) ? found : null;
+    const previousOffer = found && !offer ? found : null;
     let summary;
     if (!d.eligible) summary = `Not offered: ${d.rejectionReason || 'did not pass the feasibility checks'}.`;
     else if (offer) summary = `Offered ${offer.quantity} servings (score ${d.score?.toFixed(1)} / 100).`;
     else summary = `Eligible (score ${d.score?.toFixed(1)} / 100) but another pairing scored higher or the food ran out.`;
+    const status = offer ? 'OFFERED' : d.eligible ? 'ELIGIBLE' : 'NOT_OFFERED';
     return {
       listing: { id: d.listing.id, description: d.listing.description, category: d.listing.category.name, area: d.listing.area, safeUntil: d.listing.safeUntil, collectionDeadline: d.listing.collectionDeadline },
       eligible: d.eligible,
@@ -184,6 +191,8 @@ export async function getMatchDecisions(user, id) {
       score: d.score,
       scoreBreakdown: d.scoreBreakdown,
       offer: offer ? { status: offer.status, quantity: offer.quantity } : null,
+      previousOffer: previousOffer ? { status: previousOffer.status, quantity: previousOffer.quantity } : null,
+      status,
       summary,
     };
   });

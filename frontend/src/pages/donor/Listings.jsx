@@ -121,7 +121,8 @@ export function NewListing() {
   useTitle(caterer ? 'Add a donation' : 'List surplus food');
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const categories = useCategories();
+  // Restaurants and marquees have separate category lists
+  const categories = useCategories(caterer ? 'EVENT' : 'RESTAURANT');
   const events = useApi(() => eventApi.list(), [], { enabled: caterer });
   const [f, setF] = useState(() => ({ preparedAt: toLocalInput(), safetyConfirmed: false, otherLocation: false, address: '', area: '', latitude: null, longitude: null }));
   const [eventId, setEventId] = useState(params.get('event') ?? '');
@@ -214,7 +215,7 @@ function EditListing({ listing, onClose, onDone }) {
   const [f, setF] = useState(() => toForm(listing));
   const [error, setError] = useState(null);
   const [run, pending] = useAction();
-  const categories = useCategories();
+  const categories = useCategories(listing.sourceType === 'EVENT' ? 'EVENT' : 'RESTAURANT');
   const bind = (key) => ({ value: f[key], onChange: (e) => setF((v) => ({ ...v, [key]: e.target.value })) });
 
   const submit = (e) => {

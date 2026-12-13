@@ -77,7 +77,7 @@ export function AuthProvider({ children }) {
       refresh,
       setUser,
       clearNotice: () => setNotice(null),
-      login: async (email, password) => startSession(await authApi.login(email, password)),
+      login: async (email, password, portal) => startSession(await authApi.login(email, password, portal)),
       register: async (body) => startSession(await authApi.register(body)),
       logout: () => {
         setToken(null);

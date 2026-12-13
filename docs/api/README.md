@@ -4,6 +4,109 @@ Base URL (local): `http://localhost:5000/api`
 
 This file covers the Member 1 back-end: access, listings, requests, allocations, rescue (including pooled and full-meal trips), Food Riders, reports, notifications and admin. **Member 2** (matching engine, forecast and prevention, events, impact, fairness) is documented in [member2.md](member2.md).
 
+## Changes of 2026-12-13 (read this first)
+
+These rules come from the team's change list (`FoodRescue_Change_List_Updated.pdf`). Where an older section below disagrees, **this section wins**. Database migration: `20261213120000_change_list_dec13`.
+
+### Restaurants and marquees sign up with their food authority certificate
+- `POST /auth/register` (DONOR): `licenceNumber` is now **optional**. New optional fields: `city` (`Islamabad` | `Rawalpindi`, worked out from the area if missing), `ownerName`, `ownerCnic` (only a fingerprint and the last 4 digits are kept). `licenceAuthority` must be `Islamabad Food Authority` (Islamabad) or `Punjab Food Authority` (Rawalpindi); `IFA` / `PFA` are accepted. A wrong authority for the city is `400`.
+- After signing up, the business uploads its certificate: `POST /documents` `{ kind: "FOOD_CERTIFICATE", mimeType, fileName, dataBase64 }` (JPG, PNG, WebP or PDF, max 3 MB; a `data:` URL works too). The server **scans** a picture in the background (free OCR, `tesseract.js`, optional package) and fills the empty licence number, authority and expiry date. The admin checks the result.
+- Approving a donor business needs the certificate, a licence number and an expiry date (`400` otherwise). The admin can correct them: `PATCH /admin/organisations/:id/licence`.
+
+### Documents
+| Method | Path | Who | Notes |
+|---|---|---|---|
+| POST | `/documents` | DONOR: `FOOD_CERTIFICATE`, `OWNER_CNIC`; VOLUNTEER: `RIDER_CNIC`, `RIDER_FACE`, `DRIVING_LICENCE`, `VEHICLE_DOCUMENT` (with `vehicleId`) | body as above; `201 { document }` (no file data in the answer) |
+| GET | `/documents/mine` | any | own documents |
+| GET | `/documents/:id` and `/documents/:id/file` | owner, ADMIN; a rider's files also the NGOs the rider applied to | `/file` returns the file itself (for an `<img>`) |
+
+### Admin
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/admin/verifications` | **newest first**. Donor businesses include `licence: { state, problems[], certificate: { scanStatus, scanned } }` and `documents`. Riders are listed by their **admin check** (`adminCheckStatus`) with `documents` and `missing` |
+| GET | `/admin/organisations/:id`, `/admin/volunteers/:id` | details for the popups |
+| GET | `/admin/reasons` | reason codes for the reject dropdowns (also public at `/public/reasons`) |
+| PATCH | `/admin/organisations/:id/verification` | `{ status, reasonCode?, note? }`. **REJECTED needs `reasonCode`** (`OTHER` needs a `note`). A final code (`DUPLICATE_ACCOUNT`, `FAKE_OR_MISLEADING`, `FOOD_SAFETY_RECORD`) also blocks the organisation |
+| PATCH | `/admin/organisations/:id/block` | `{ blocked, reason }`. A blocked organisation cannot log in or act |
+| PATCH | `/admin/volunteers/:id/verification` | the **admin check** of a rider: `{ status, reasonCode?, note?, resetNoShows? }`. `VERIFIED` needs a driving licence number; it lets the rider apply to NGOs (working starts after one NGO approves). `REJECTED` (needs `reasonCode`) blocks the rider everywhere |
+
+### Food Riders: admin check, then up to 3 NGOs
+1. Sign-up: `vehicleType` is `MOTORBIKE`, `CAR` or `PICKUP` (bicycle and rickshaw removed; older riders keep theirs). New optional fields: `drivingLicenceNumber`, `vehicleRegistration`. The rider uploads CNIC picture, face photo, driving licence and vehicle papers with `POST /documents`.
+2. The **admin checks** the rider first (CNIC, name, driving licence, papers).
+3. The rider applies to up to 3 **NGOs only** (`POST /riders/applications`; a restaurant is `400`). Applying twice is `409` with `details.code: "ALREADY_APPLIED"` and the message "Already applied ...".
+4. The NGO approves with `PATCH /riders/organisation/:id { action: "APPROVE", cnicChecked: true, termsAccepted: true }`. The terms (`GET /riders/organisation/terms`): the NGO checked the rider in person and takes responsibility for them; the rider answers to the NGO. **One approval is enough to start.** Rejecting, suspending and removing need `reasonCode` and / or `reason`.
+5. Restaurants and marquees no longer approve or list riders (`403`).
+
+| Method | Path | Who | Notes |
+|---|---|---|---|
+| GET | `/riders/me/status` | VOLUNTEER | admin check, NGOs (pending / approved / rejected), places left, missing documents, warnings and cancellations, next step ("My NGOs") |
+| GET/POST | `/riders/me/vehicles` | VOLUNTEER | list / add `{ type, registrationNumber?, maxServings? }` (max 5) |
+| POST | `/riders/me/vehicles/:id/activate` | VOLUNTEER | ride with this vehicle (capacity follows it; not while holding a task) |
+| DELETE | `/riders/me/vehicles/:id` | VOLUNTEER | not the active one |
+| PATCH | `/riders/me/location` | VOLUNTEER | `{ latitude, longitude }` from the phone (browser geolocation), e.g. every minute while on duty |
+| GET | `/riders/me/earnings` | VOLUNTEER | completed rides, fares, paid / unpaid |
+| GET | `/riders/organisation/payouts?paid=` | NGO | what the NGO owes its riders |
+| POST | `/riders/organisation/payouts/pay` | NGO | `{ taskIds }`: record that these rides were paid (outside the app) |
+
+**Claim rules now:** a rider sees and claims **only tasks going to an NGO that approved them** (`403` with `NOT_YOUR_NGO` otherwise). The 15-minute priority is gone. Tasks bigger than the vehicle are **listed** with `fitsYourVehicle: false` but cannot be claimed (`409 OVER_CAPACITY`). `/tasks/available` also gives `distanceFromYouKm` (live location if recent).
+
+### Rider pay (recorded only)
+The NGO pays the rider **per completed delivery**, by road distance: 0-5 km Rs 200, 5-10 km Rs 300, 10-15 km Rs 500, 15-20 km Rs 700, over 20 km Rs 700 + Rs 40 per extra km (`GET /public/fares`). No delivery, no pay. The fare is stored on the task when it is delivered (`fareRs`, `rideDistanceKm`); a pooled trip is paid once for its whole route, shared equally over its stops (see Extras). No money moves through FoodRescue.
+
+### Handover: "I have arrived"
+| Method | Path | Who | Notes |
+|---|---|---|---|
+| POST | `/tasks/:id/arrived` | collector | `{ stop: "PICKUP" \| "DROPOFF" }`. At the restaurant it makes the **pickup code, shown to the collector** (`codes.pickupCode`, valid **5 minutes**, `PICKUP_CODE_MINUTES`); the collector shows it to the restaurant. At the NGO it makes the **delivery code, shown to the NGO** (valid **10 minutes**, `DELIVERY_CODE_MINUTES`), who reads it to the collector. Press again for a new code; the food's safe-until time ends every code |
+| POST | `/tasks/:id/pickup` | restaurant (DONOR), collector | `{ code, quantity, reasonCode?, note? }`. The restaurant enters the code with the servings handed over (or the collector with the servings taken). Before arriving: `409 NOT_ARRIVED`; code ran out: `410` |
+| POST | `/tasks/:id/pickup/count` | the other side | `{ quantity, reasonCode?, note? }`: its own count (no code) |
+| POST | `/tasks/:id/deliver` | collector | `{ code, quantity, reasonCode?, note? }` with the code the NGO reads out |
+| POST | `/tasks/:id/delivery/count` | NGO | `{ quantity, reasonCode?, note? }`: how many servings arrived |
+
+Fewer servings than expected, or a count different from the other side's, needs a reason (`400 REASON_REQUIRED`; codes at `/public/reasons`, `handoverShortfall`). Less food arriving than was picked up is **flagged** to the admin and the NGO (`DELIVERY_SHORTFALL` notice) and shows on the rider's record (`shortfalls`). The task view adds `handoverStep`, `riderLocation` (to the restaurant, NGO and admin, during the task), `fare`, `distanceSource` (`ROAD` / `STRAIGHT`) and `travelMinutes`. Tasks made before 2026-12-13 keep their old codes.
+
+### Giving a task back (cancellation)
+`POST /tasks/:id/unclaim { reasonCode, note? }`: **a reason is required** (`/public/reasons`, `riderCancellation`). Within 5 minutes of claiming and before "I have arrived" it is free. Otherwise it is late: 2 late cancellations in 30 days give a warning, 3 make the task's NGO **block** the rider (membership `SUSPENDED`) until that NGO lifts it (`REINSTATE`). Settings: `RIDER_FREE_CANCEL_MINUTES`, `RIDER_CANCEL_WINDOW_DAYS`, `RIDER_CANCEL_WARNING`, `RIDER_CANCEL_BLOCK`. The answer includes `cancellation: { late, level, count }`.
+
+### Real locations (OpenStreetMap, no key needed)
+- Addresses of restaurants, marquees and NGOs are looked up on OpenStreetMap (Nominatim) after sign-up or an address change, unless a map pin was chosen. Until then the area's centre is used. `organisation.locationSource`: `MAP`, `GEOCODED` or `AREA`.
+- Road distances and driving times come from OpenStreetMap routing (OSRM) and are cached in `route_cache`. The matching engine, pooled trips, the collection gap and fares use them; without internet everything falls back to the straight-line distance. `MAPS_PROVIDER=off` turns the service off.
+
+### Listings
+- **Collect by** must leave the real travel time to the nearest NGO plus `HANDOVER_BUFFER_MINUTES` (15) before **Safe until** (`400 COLLECTION_GAP` with `latestCollectBy`).
+- NGOs see the **complete pickup address** in Available food. Food past its collection deadline or safe time is never listed.
+- Restaurants and marquees use **different categories**: `GET /categories?for=RESTAURANT` or `?for=EVENT`. Event categories: Qorma and salan, Biryani and pulao, Chinese food, Starters and snacks, Tikka and kababs, Naan and roti, Mithai and desserts, Raita and salad, Beverages. Equivalent categories share a `matchGroup` (e.g. "Rice and biryani" and "Biryani and pulao"), so one NGO request is filled by both.
+
+### Events (marquees)
+- `eventType`: `MEHNDI`, `BARAAT`, `WALIMA`, `NIKAH`, `ENGAGEMENT`, `BIRTHDAY`, `AQIQA`, `CORPORATE`, `CONFERENCE`, `EDUCATIONAL`, `GOVERNMENT`, `RELIGIOUS`, `CHARITY`, `OTHER`.
+- `GET /events/types?guests=`: the dropdown, each with its suggested traditional menu (servings for the guest count).
+- `POST /events` with `useSuggestedMenu: true` and no `plans` creates the food plan from the menu; `POST /events/:id/suggested-menu { eventType? }` replaces it. Changing `expectedGuests` scales the planned servings.
+
+### Demand prediction (restaurants)
+`GET /food/forecast` items add `baseForecast` and `factors: { method, dayType, weekendVsWeekday, season, seasonFactor, exceptions[], bakeryBlend }`, and the day lists its `exceptions`. Exception days (Father's Day, Eid, 14 August, good / bad weather, local events) are left out of the normal history and raise the forecast by what that kind of day did before.
+| Method | Path | Who | Notes |
+|---|---|---|---|
+| GET | `/food/exceptions?from=&to=` | restaurant, ADMIN | own, platform-wide and built-in special days |
+| POST | `/food/exceptions` | restaurant (own), ADMIN (`allRestaurants: true`) | `{ date, kind: SPECIAL_DAY \| GOOD_WEATHER \| BAD_WEATHER \| LOCAL_EVENT \| OTHER, label, upliftPercent? }` |
+| DELETE | `/food/exceptions/:id` | owner, ADMIN | |
+
+### Other
+- Login: optional `portal` (`RESTAURANT`, `MARQUEE_CATERER`, `NGO`, `VOLUNTEER`, `ADMIN`) for separate login pages; the wrong page gives `403` naming the right one.
+- `GET /public/restaurants?type=&city=&area=&q=&lat=&lng=` (no login): registered restaurants and marquees with `servingsRescued` (home page, NGO portal).
+- NGO requests are listed **newest first**. "Why wasn't I matched?" rows have `status` (`OFFERED` / `ELIGIBLE` / `NOT_OFFERED`); an older rejected or expired offer is `previousOffer`, never `offer`.
+
+### Extras (also 2026-12-13)
+- `GET /health` returns `codeKey`: the first 8 characters of a fingerprint of the code key (`OTP_SECRET`, or `JWT_SECRET` without it). Every laptop on the shared database must show the **same** `codeKey`, or codes made on one laptop are refused on another. The key itself is never shown.
+- Task view: `codeStatus` (`pickup` / `delivery`: `NONE`, `ACTIVE`, `EXPIRED` or `USED`, plus the expiry time) for every involved side, so the restaurant or NGO can see that a code ran out; `collectorFace` (`{ documentId }` or null) lets the restaurant and NGO open the rider's face photo while the task is active.
+- An admin block (`REJECTED`) gives back the rider's claimed, not yet collected tasks at once; a blocked rider cannot press "I have arrived" or collect.
+- Pooled trips: pickups more than `TRIP_MAX_SPREAD_KM` (8 km) apart are split into separate trips. A claimed trip of 2+ tasks shares one `tripKey` and `tripKm`; the fare is paid once for the whole route and divided equally over its stops.
+- Sweep: riders waiting more than `RIDER_CHECK_HOURS` (24) for the admin check send the admins one reminder; live locations are cleared when the rider goes off duty, holds no active task, or sent nothing for 30 minutes.
+- `POST /admin/maps/warm` `{ geocode? }` (202) starts fetching road distances in the background before a demo; `GET /admin/maps/warm` shows progress. Same as `npm run maps:warm`.
+- Photos are made smaller in the browser before upload (longest side 1600 px, JPEG).
+- `GET /tasks/:id/route` (involved people, same rule as exact addresses): `{ available, stops, approach }`. `stops` is the road from the pickup to the NGO, `approach` the road from the rider's live position to the next stop (`to: PICKUP | DROPOFF`, `rider: { latitude, longitude, at }`) while the task is claimed or picked up and the position is under 30 minutes old. Each has `km`, `minutes`, `line: [[lat, lng], ...]` and `source` (`ROAD` from OpenStreetMap routing, cached; `STRAIGHT` without the service, minutes from `AVERAGE_SPEED_KMH`). The website polls it every 15 s on an active task; the rider's phone sends its position every 15 s while on duty.
+- Address lookup moves a pin only when the full address is found within 4 km of its area (otherwise the current point stays).
+
+---
+
 ## Conventions
 
 - **Auth:** send `Authorization: Bearer <token>`. You get the token from `/auth/register` or `/auth/login`. It expires after `JWT_EXPIRES_IN` (default 1 day).
@@ -27,7 +130,7 @@ This file covers the Member 1 back-end: access, listings, requests, allocations,
 
 - **Roles:** `DONOR` (with `donorType` `RESTAURANT` | `MARQUEE_CATERER`), `NGO`, `VOLUNTEER`, `ADMIN`. `MARQUEE_CATERER` covers marquees, caterers, banquet halls and hotels that cook for events. `VOLUNTEER` is shown to users as **Food Rider** (see [Food Riders](#food-riders)); the role name in the API stays `VOLUNTEER`.
 - **Who donates:** only **licensed food businesses** (restaurants, and marquees / caterers). Each registers with its food licence (`licenceNumber`, `licenceAuthority`, `licenceExpiresOn`). **Households do not donate**: the front-end shows them the public [NGO directory](#ngo-directory-for-households) so they can contact an NGO directly.
-- **Verification:** new organisations start as `PENDING` until an admin verifies them. **Food Riders are approved by the organisations they apply to** (after a CNIC check); the first approval makes the rider `VERIFIED`. An admin can also approve a rider, or block one everywhere (`REJECTED`). Until verified, users get `403` on create-listing, create-request, claim and similar actions. A donor business whose licence has expired is treated as unverified until it renews. `user.verified` in `/auth/me` tells the front-end which state the user is in.
+- **Verification:** new organisations start as `PENDING` until an admin verifies them. **Food Riders are checked by the admin first, then approved by the NGOs they apply to** (2026-12-13, see above); the first NGO approval makes the rider `VERIFIED`. An admin can also approve a rider, or block one everywhere (`REJECTED`). Until verified, users get `403` on create-listing, create-request, claim and similar actions. A donor business whose licence has expired is treated as unverified until it renews. `user.verified` in `/auth/me` tells the front-end which state the user is in.
 - **Privacy:** before acceptance, and again after the task ends, listings come back with `address: null`, coordinates rounded to about 1 km, and `locationHidden: true`.
 - **Expire-on-read:** any `GET` may expire overdue offers and listings first, and the server also checks once a minute. The front-end only needs to re-fetch.
 - **Times:** all timestamps are UTC (ISO strings). "A day" (licence expiry dates, an NGO's daily capacity) is a calendar day in **Pakistan time** (UTC+5).
@@ -194,6 +297,8 @@ Status flow: `PROPOSED → ACCEPTED → PICKED_UP → DELIVERED`. A `PROPOSED` o
 
 ## Rescue tasks (M7)
 
+> **Changed on 2026-12-13:** codes are made only when the collector presses "I have arrived" (`POST /tasks/:id/arrived`); the pickup code is shown to the collector (5 min), the delivery code to the NGO (10 min); both sides confirm counts. See "Changes of 2026-12-13" at the top.
+
 Task status: `OPEN` (waiting for a volunteer) → `CLAIMED` → `PICKED_UP` → `DELIVERED`. A task can also become `LOCKED` (too many wrong codes) or `CANCELLED`.
 
 | Method | Path | Who | Body / notes |
@@ -249,6 +354,8 @@ Because trips are grouped by NGO (not by request), one trip can bring an NGO a *
 Codes expire at the food's `safeUntil` time (`410`). Five wrong codes lock the task (`423`). Repeating a successful pickup or delivery returns `alreadyRecorded: true`, so the endpoints are idempotent.
 
 ## Food Riders
+
+> **Changed on 2026-12-13:** riders apply to **NGOs only**, after the admin check; the NGO accepts responsibility; riders claim only their NGOs' tasks; no priority window; vehicles are motorbike, car or pickup; giving a task back needs a reason. See "Changes of 2026-12-13" at the top. The text below still describes membership states, no-shows and ratings correctly.
 
 Food Riders (role `VOLUNTEER`) carry the food. They are registered team members: they apply to **up to 3 organisations** (NGOs, restaurants, marquees), which check their CNIC in person and approve them.
 

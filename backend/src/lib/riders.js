@@ -6,9 +6,15 @@ import { getNumber } from './config.js';
 import { findArea } from './areas.js';
 import { notifyUsers } from './notify.js';
 
-export const VEHICLES = ['BICYCLE', 'MOTORBIKE', 'RICKSHAW', 'CAR'];
+// Vehicles a rider can choose (2026-12-13: bicycle and rickshaw removed, pickup added).
+// Older riders may still have BICYCLE or RICKSHAW on record; that stays valid.
+export const VEHICLES = ['MOTORBIKE', 'CAR', 'PICKUP'];
 // Used when a rider does not say how much they can carry
-export const DEFAULT_CAPACITY = { BICYCLE: 20, MOTORBIKE: 40, RICKSHAW: 120, CAR: 150 };
+export const DEFAULT_CAPACITY = { BICYCLE: 20, MOTORBIKE: 40, RICKSHAW: 120, CAR: 150, PICKUP: 300 };
+
+// Since 2026-12-13 riders work for NGOs only; older memberships of restaurants and
+// marquees are kept as history but no longer count anywhere.
+export const RIDER_ORG_TYPE = 'NGO';
 
 // Membership states that use one of the rider's places (max RIDER_MAX_ORGANISATIONS)
 export const SLOT_STATUSES = ['PENDING', 'APPROVED', 'SUSPENDED'];
@@ -56,10 +62,10 @@ export function riderPoint(profile) {
 
 // ---------------------------------------------------------------- memberships
 
-/** Rider's organisations by state: { approved: Set<orgId>, suspended: Map<orgId, orgName> }. */
+/** Rider's NGOs by state: { approved: Set<orgId>, suspended: Map<orgId, orgName> }. */
 export async function riderOrganisations(db, volunteerId) {
   const rows = await db.riderMembership.findMany({
-    where: { volunteerId, status: { in: ['APPROVED', 'SUSPENDED'] } },
+    where: { volunteerId, status: { in: ['APPROVED', 'SUSPENDED'] }, organisation: { type: RIDER_ORG_TYPE } },
     select: { organisationId: true, status: true, organisation: { select: { name: true } } },
   });
   return {
@@ -71,22 +77,23 @@ export async function riderOrganisations(db, volunteerId) {
 /** Users of the organisations a rider currently works for (to tell them about warnings). */
 export async function riderOrgUserIds(db, volunteerId) {
   const users = await db.user.findMany({
-    where: { active: true, organisation: { riderMemberships: { some: { volunteerId, status: 'APPROVED' } } } },
+    where: { active: true, organisation: { type: RIDER_ORG_TYPE, riderMemberships: { some: { volunteerId, status: 'APPROVED' } } } },
     select: { id: true },
   });
   return users.map((u) => u.id);
 }
 
 /**
- * Keep the account status in step with the memberships: the first approval makes a rider
- * VERIFIED; losing the last one makes them PENDING again. An admin block (REJECTED) is
- * never changed here: only an admin can lift it.
+ * Keep the account status in step with the admin check and the NGO memberships: a rider is
+ * VERIFIED (can work) once the admin check passed AND at least one NGO approved them;
+ * losing the last NGO makes them PENDING again. An admin block (REJECTED) is never changed
+ * here: only an admin can lift it.
  */
 export async function refreshRiderApproval(tx, volunteerId) {
-  const profile = await tx.volunteerProfile.findUnique({ where: { id: volunteerId }, select: { approvalStatus: true } });
+  const profile = await tx.volunteerProfile.findUnique({ where: { id: volunteerId }, select: { approvalStatus: true, adminCheckStatus: true } });
   if (!profile || profile.approvalStatus === 'REJECTED') return profile?.approvalStatus;
-  const approved = await tx.riderMembership.count({ where: { volunteerId, status: 'APPROVED' } });
-  const next = approved > 0 ? 'VERIFIED' : 'PENDING';
+  const approved = await tx.riderMembership.count({ where: { volunteerId, status: 'APPROVED', organisation: { type: RIDER_ORG_TYPE } } });
+  const next = profile.adminCheckStatus === 'VERIFIED' && approved > 0 ? 'VERIFIED' : 'PENDING';
   if (next !== profile.approvalStatus) await tx.volunteerProfile.update({ where: { id: volunteerId }, data: { approvalStatus: next } });
   return next;
 }

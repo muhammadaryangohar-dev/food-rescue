@@ -11,10 +11,18 @@ const router = Router();
 router.use(authenticate);
 
 const idParams = z.object({ id: z.coerce.number().int().positive() });
+const reasonFields = {
+  // From GET /api/public/reasons (handoverShortfall); OTHER needs a note
+  reasonCode: z.string().trim().regex(/^[A-Z_]+$/, 'Unknown reason code').optional(),
+  note: z.string().trim().min(3, 'Write a short note').max(300).optional(),
+};
+// The code is needed from whoever confirms first; the other side only adds its count
 const handoverSchema = z.object({
-  code: z.string().trim().regex(/^\d{6}$/, 'The code has 6 digits'),
-  quantity: z.number().int().min(1, 'Quantity must be at least 1'),
+  code: z.string().trim().regex(/^\d{6}$/, 'The code has 6 digits').optional(),
+  quantity: z.number().int().min(0, 'Quantity cannot be negative'),
+  ...reasonFields,
 });
+const countSchema = z.object({ quantity: z.number().int().min(0, 'Quantity cannot be negative'), ...reasonFields }).strict();
 
 // ?all=true also shows pickups outside the rider's work radius
 router.get('/available', requireRole('VOLUNTEER'), validate({ query: z.object({ all: z.enum(['true', 'false']).optional() }) }), async (req, res) => {
@@ -46,6 +54,11 @@ router.post(
   },
 );
 
+// Road path for the task's map (pickup to NGO, rider to the next stop with minutes)
+router.get('/:id/route', validate({ params: idParams }), async (req, res) => {
+  res.json({ route: await service.taskRoute(req.user, req.params.id) });
+});
+
 router.get('/:id', validate({ params: idParams }), async (req, res) => {
   res.json({ task: await service.getTask(req.user, req.params.id) });
 });
@@ -54,15 +67,42 @@ router.post('/:id/claim', requireRole('VOLUNTEER'), validate({ params: idParams 
   res.json({ task: await service.claimTask(req.user, req.params.id) });
 });
 
-router.post('/:id/unclaim', requireRole('VOLUNTEER'), validate({ params: idParams }), async (req, res) => {
-  res.json({ task: await service.unclaimTask(req.user, req.params.id) });
-});
+// Give a claimed task back, with a reason (GET /api/public/reasons: riderCancellation)
+router.post(
+  '/:id/unclaim',
+  requireRole('VOLUNTEER'),
+  validate({ params: idParams, body: z.object({ reasonCode: reasonFields.reasonCode, note: reasonFields.note }).strict() }),
+  async (req, res) => {
+    const task = await service.unclaimTask(req.user, req.params.id, req.body);
+    res.json({ task, cancellation: task.cancellation });
+  },
+);
 
-router.post('/:id/pickup', otpLimiter, requireRole('VOLUNTEER', 'NGO'), validate({ params: idParams, body: handoverSchema }), async (req, res) => {
+// "I have arrived": at the restaurant it makes the pickup code (shown to the collector), at
+// the NGO the delivery code (shown to the NGO). Press again for a new code if one ran out.
+router.post(
+  '/:id/arrived',
+  requireRole('VOLUNTEER', 'NGO'),
+  validate({ params: idParams, body: z.object({ stop: z.enum(['PICKUP', 'DROPOFF']) }).strict() }),
+  async (req, res) => {
+    res.json({ task: await service.arrive(req.user, req.params.id, req.body) });
+  },
+);
+
+// Pickup: the restaurant enters the code the collector shows (with servings handed over),
+// or the collector enters it (with servings taken). The other side then adds its count.
+router.post('/:id/pickup', otpLimiter, requireRole('VOLUNTEER', 'NGO', 'DONOR'), validate({ params: idParams, body: handoverSchema }), async (req, res) => {
+  res.json(await service.confirmPickup(req.user, req.params.id, req.body));
+});
+router.post('/:id/pickup/count', requireRole('VOLUNTEER', 'NGO', 'DONOR'), validate({ params: idParams, body: countSchema }), async (req, res) => {
   res.json(await service.confirmPickup(req.user, req.params.id, req.body));
 });
 
+// Delivery: the collector enters the code the NGO reads out; the NGO then confirms how many it received
 router.post('/:id/deliver', otpLimiter, requireRole('VOLUNTEER', 'NGO'), validate({ params: idParams, body: handoverSchema }), async (req, res) => {
+  res.json(await service.confirmDelivery(req.user, req.params.id, req.body));
+});
+router.post('/:id/delivery/count', requireRole('NGO'), validate({ params: idParams, body: countSchema }), async (req, res) => {
   res.json(await service.confirmDelivery(req.user, req.params.id, req.body));
 });
 

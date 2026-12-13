@@ -14,7 +14,8 @@
     "seed": "node prisma/seed.js",
     "demo:reset": "node scripts/demo-reset.js",
     "demo:concurrency": "node scripts/concurrency-demo.js",
-    "test": "dotenv -e .env.test -- prisma migrate deploy && dotenv -e .env.test -- vitest run"
+    "test": "dotenv -e .env.test -- prisma migrate deploy && dotenv -e .env.test -- vitest run",
+    "maps:warm": "node scripts/maps-warm.js"
   },
   "prisma": {
     "seed": "node prisma/seed.js"
@@ -32,6 +33,7 @@
     "helmet": "^8.3.0",
     "jsonwebtoken": "^9.0.3",
     "morgan": "^1.12.1",
+    "tesseract.js": "^7.0.0",
     "zod": "^3.25.76"
   },
   "devDependencies": {

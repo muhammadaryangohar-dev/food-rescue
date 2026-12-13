@@ -335,6 +335,33 @@ function Outcomes() {
   );
 }
 
+// ---------------------------------------------------------------- enlisted restaurants (item 49)
+
+/** "Leftover food going to people in need": the verified restaurants and marquees on FoodRescue. */
+function Enlisted() {
+  const query = useApi(() => publicApi.restaurants(), []);
+  const data = query.data;
+  if (!data || data.count === 0) return null;
+  const top = [...data.restaurants].sort((a, b) => b.servingsRescued - a.servingsRescued).slice(0, 24);
+  return (
+    <section className="border-line border-t" aria-labelledby="enlisted-title">
+      <div className={`${WRAP} py-16 lg:py-24`}>
+        <div className="max-w-2xl">
+          <h2 id="enlisted-title" className={H2}>Their leftover food is going to people in need.</h2>
+          <p className="text-ink-soft mt-5 text-lg">{data.count} licensed restaurants and marquees in Islamabad and Rawalpindi give their surplus through FoodRescue{data.totalServingsRescued ? `: ${data.totalServingsRescued.toLocaleString('en-GB')} servings delivered so far` : ''}.</p>
+        </div>
+        <ul className="mt-10 flex flex-wrap gap-2">
+          {top.map((r) => (
+            <li key={r.id} className="bg-sand rounded-full px-4 py-2 text-[0.93rem]">
+              <span className="font-semibold">{r.name}</span> <span className="text-ink-soft">· {r.area}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </section>
+  );
+}
+
 // ---------------------------------------------------------------- directory
 
 function Discovery() {
@@ -426,6 +453,7 @@ export default function Home() {
       <HowItWorks />
       <Community />
       <Outcomes />
+      <Enlisted />
       <Discovery />
       <Closing />
     </>

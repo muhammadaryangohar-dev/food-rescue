@@ -8,10 +8,12 @@ import { actualsBody } from '../../lib/payloads.js';
 import { dateOnly, dayShort, percent, pkDate } from '../../lib/format.js';
 import { Async, Button, Checkbox, ConfirmDialog, EmptyState, Facts, Field, FormError, Input, Modal, Notice, PageHeader, Panel, Select, Tag, cx } from '../../components/ui/index.jsx';
 import { VerificationNotice, useCategories } from '../../components/domain/Common.jsx';
+import { EXCEPTION_KIND_LABEL } from '../../lib/constants.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 
 export function NewMenuItem({ onClose, onDone }) {
-  const categories = useCategories();
+  const { user } = useAuth();
+  const categories = useCategories(user.donorType === 'MARQUEE_CATERER' ? 'EVENT' : 'RESTAURANT');
   const [name, setName] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [error, setError] = useState(null);
@@ -98,6 +100,14 @@ function ItemRow({ entry, day, offset, reload }) {
             <details className="mt-1 text-sm">
               <summary className="cursor-pointer text-green underline decoration-dotted">How this forecast was made</summary>
               <ul className="mt-1 text-ink-soft">{basedOn.map((b) => <li key={b.date}>{dayShort(b.date)}: sold {b.sold}{b.soldOut ? ' (sold out)' : ''} · {b.used ? `weight ${b.weight}` : 'left out'}</li>)}</ul>
+              {entry.factors && (
+                <ul className="mt-1 text-ink-soft">
+                  <li>{entry.factors.dayType === 'WEEKEND' ? 'Weekend' : 'Weekday'}{entry.factors.weekendVsWeekday ? ` (weekends sell ${Math.round(entry.factors.weekendVsWeekday * 100)}% of weekdays)` : ''} · season: {entry.factors.season.toLowerCase()}{entry.factors.seasonFactor !== 1 ? ` (x${entry.factors.seasonFactor})` : ''}</li>
+                  {entry.factors.bakeryBlend != null && <li>Bakery: blended with the last 7 days ({entry.factors.bakeryBlend})</li>}
+                  {entry.factors.exceptions.map((x) => <li key={x.label}>{x.label}: {x.upliftPercent > 0 ? '+' : ''}{x.upliftPercent}% ({x.source})</li>)}
+                  {entry.baseForecast != null && entry.baseForecast !== entry.forecast && <li>Normal day forecast: {entry.baseForecast}</li>}
+                </ul>
+              )}
             </details>
           )}
         </div>
@@ -151,7 +161,7 @@ export default function Planner() {
 
   return (
     <>
-      <PageHeader title="Daily planner" description="The forecast is a weighted average of what sold on the same weekday in the last four weeks. Plan, cook, then record what happened."
+      <PageHeader title="Daily planner" description="The forecast is a weighted average of what sold on the same weekday in the last four weeks, adjusted for busy days (Father's Day, Eid, good weather...), weekends, the season and, for bakery items, the last week. Plan, cook, then record what happened."
         actions={user.verified && <Button variant="quiet" onClick={() => setAdding(true)}><Plus size={16} aria-hidden />Add menu item</Button>} />
       <VerificationNotice />
       {user.verified && (
@@ -168,6 +178,7 @@ export default function Planner() {
               );
             })}
           </div>
+          {query.data?.exceptions?.length > 0 && <Notice tone="sand" className="mb-4" title="A busy day">{query.data.exceptions.map((x) => x.label).join(', ')}: the forecast expects more (or fewer) customers.</Notice>}
           <Async query={query} loadingLabel="Loading forecast">
             {(data) => (data.items.length === 0 ? (
               <EmptyState title="No menu items yet" action={<Button onClick={() => setAdding(true)}>Add your first dish</Button>}>Forecasts are made per dish.</EmptyState>
@@ -178,8 +189,51 @@ export default function Planner() {
             ))}
           </Async>
           {adding && <NewMenuItem onClose={() => setAdding(false)} onDone={query.reload} />}
+          <BusyDays onChange={query.reload} />
         </>
       )}
     </>
+  );
+}
+
+/** Exception days (item 55): days with more (or fewer) customers; the forecast learns from them. */
+function BusyDays({ onChange }) {
+  const query = useApi(() => foodApi.exceptions({ from: pkDate(-30), to: pkDate(60) }), []);
+  const [f, setF] = useState({ date: pkDate(0), kind: 'GOOD_WEATHER', label: '', upliftPercent: '' });
+  const [error, setError] = useState(null);
+  const [run, pending] = useAction();
+  const reload = async () => { await query.reload(); await onChange?.(); };
+  const add = (e) => {
+    e.preventDefault();
+    if (f.label.trim().length < 2) return setError({ message: "Name the day, e.g. Father's Day or Sunny Sunday" });
+    setError(null);
+    const body = { date: f.date, kind: f.kind, label: f.label.trim(), ...(f.upliftPercent !== '' ? { upliftPercent: Number(f.upliftPercent) } : {}) };
+    return run(() => foodApi.addException(body), { success: 'Day recorded. The forecast takes it into account.', onDone: async () => { setF((v) => ({ ...v, label: '', upliftPercent: '' })); await reload(); }, onError: (err) => { setError(err); return true; } });
+  };
+  return (
+    <Panel className="mt-6">
+      <h2 className="text-lg font-bold">Busy and quiet days</h2>
+      <p className="text-ink-soft mb-3 text-sm">Record days when you had (or expect) more or fewer customers. They are left out of normal days and teach the forecast what such a day does. Special days like Father's Day and Eid are already included.</p>
+      <Async query={query}>
+        {(data) => (data.exceptions.length === 0 ? <p className="text-ink-soft text-sm">None in the last 30 or next 60 days.</p> : (
+          <ul className="divide-y divide-line mb-4">
+            {data.exceptions.map((x) => (
+              <li key={`${x.date}-${x.kind}-${x.label}`} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+                <span><strong>{dateOnly(x.date)}</strong> · {x.label} <span className="text-ink-soft">({EXCEPTION_KIND_LABEL[x.kind]}{x.upliftPercent != null ? `, ${x.upliftPercent > 0 ? '+' : ''}${x.upliftPercent}%` : ''}{x.builtIn ? ', built in' : x.allRestaurants ? ', all restaurants' : ''})</span></span>
+                {!x.builtIn && !x.allRestaurants && <Button variant="quiet" size="sm" onClick={() => run(() => foodApi.removeException(x.id), { success: 'Removed.', onDone: reload })}>Remove</Button>}
+              </li>
+            ))}
+          </ul>
+        ))}
+      </Async>
+      <form onSubmit={add} noValidate className="grid gap-3 sm:grid-cols-[9rem_12rem_1fr_7rem_auto] sm:items-end">
+        <Field label="Date"><Input type="date" value={f.date} onChange={(e) => setF((v) => ({ ...v, date: e.target.value }))} /></Field>
+        <Field label="Kind"><Select value={f.kind} onChange={(e) => setF((v) => ({ ...v, kind: e.target.value }))} options={Object.entries(EXCEPTION_KIND_LABEL)} /></Field>
+        <Field label="Name"><Input value={f.label} onChange={(e) => setF((v) => ({ ...v, label: e.target.value }))} maxLength={80} placeholder="e.g. Cricket final" /></Field>
+        <Field label="Change %" optional><Input type="number" min={-90} max={500} value={f.upliftPercent} onChange={(e) => setF((v) => ({ ...v, upliftPercent: e.target.value }))} placeholder="+20" /></Field>
+        <Button type="submit" loading={!!pending}>Add day</Button>
+      </form>
+      <div className="mt-2"><FormError error={error} /></div>
+    </Panel>
   );
 }

@@ -5,11 +5,13 @@ import { useAuth } from '../../context/AuthContext.jsx';
 import { useApi, useNow } from '../../hooks/useApi.js';
 import { publicApi } from '../../api/index.js';
 import { SCORE_PARTS } from '../../lib/constants.js';
+import { basePath } from '../../lib/routes.js';
 import { dateOnly, dateTime, relative } from '../../lib/format.js';
 import { Button, Notice, Panel, Status, Tag } from '../ui/index.jsx';
 
-export function useCategories() {
-  return useApi(() => publicApi.categories(), []);
+/** forWho: 'RESTAURANT' or 'EVENT' for a donor's own categories; omit for all (NGO requests). */
+export function useCategories(forWho) {
+  return useApi(() => publicApi.categories(forWho), [forWho]);
 }
 
 /** Explains why actions are blocked until the account is verified. */
@@ -25,14 +27,23 @@ export function VerificationNotice() {
       tone = 'bad';
       title = 'Your rider account has been blocked';
       body = 'An administrator has blocked this account. Contact an administrator for details.';
+    } else if (user.volunteerProfile?.adminCheckStatus !== 'VERIFIED') {
+      title = 'Waiting for the admin check';
+      body = 'An administrator checks your CNIC, name, driving licence and vehicle papers first (usually within 24 hours). Make sure they are uploaded in your profile.';
     } else {
-      title = 'You are waiting for approval';
-      body = 'Apply to an organisation. It checks your CNIC card in person; its approval lets you go on duty and claim tasks.';
+      title = 'Apply to up to 3 NGOs';
+      body = 'The admin check passed. Apply to NGOs; one approval lets you go on duty and claim its tasks.';
     }
+  } else if (org?.blockedAt) {
+    tone = 'bad';
+    title = 'Your organisation has been blocked';
+    body = org.blockReason ? `Reason: ${org.blockReason}. Contact an administrator.` : 'Contact an administrator for details.';
   } else if (org?.verificationStatus === 'REJECTED') {
     tone = 'bad';
     title = 'Your organisation was not approved';
-    body = 'Contact an administrator for details.';
+    body = org.rejectionNote ? `${org.rejectionNote} Fix this in your profile and an administrator checks it again.` : 'Contact an administrator for details.';
+  } else if (org?.verificationStatus === 'PENDING' && org.type !== 'NGO') {
+    body = 'An administrator checks your food authority certificate and approves you. Make sure it is uploaded in your profile.';
   } else if (org?.verificationStatus === 'VERIFIED') {
     tone = 'bad';
     title = `Your food licence expired on ${dateOnly(org.licenceExpiresOn)}`;
@@ -45,7 +56,8 @@ export function VerificationNotice() {
       className="mb-6"
       action={
         <span className="flex flex-wrap gap-2">
-          {user.role === 'VOLUNTEER' && <Link to="/rider/organisations" className="btn btn-quiet btn-sm">Organisations</Link>}
+          {user.role === 'VOLUNTEER' && <Link to="/rider/organisations" className="btn btn-quiet btn-sm">My NGOs</Link>}
+          {user.role !== 'ADMIN' && <Link to={`${basePath(user)}/profile`} className="btn btn-quiet btn-sm">Documents</Link>}
           <Button variant="quiet" size="sm" onClick={refresh}><ShieldAlert size={15} aria-hidden />Check again</Button>
         </span>
       }

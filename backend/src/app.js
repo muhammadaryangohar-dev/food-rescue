@@ -3,7 +3,7 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
-import { env } from './config/env.js';
+import { env, otpKeyFingerprint } from './config/env.js';
 import { prisma } from './lib/prisma.js';
 import { apiLimiter } from './middleware/rateLimit.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
@@ -27,13 +27,19 @@ import foodPreventionRoutes from './modules/food-prevention/food.routes.js'; // 
 import eventRoutes from './modules/events/event.routes.js'; // Member 2
 import impactRoutes from './modules/impact/impact.routes.js'; // Member 2
 import fairnessRoutes from './modules/fairness/fairness.routes.js'; // Member 2
+import documentRoutes from './modules/documents/document.routes.js';
+import publicRoutes from './modules/location/public.routes.js';
 
 export function createApp() {
   const app = express();
 
   app.use(helmet());
   app.use(cors({ origin: env.CLIENT_URL.split(',').map((s) => s.trim()), credentials: true }));
-  app.use(express.json({ limit: '100kb' }));
+  // Document uploads carry a picture as base64 (up to 3 MB, about 4 MB as text); every
+  // other route keeps the small limit
+  const smallJson = express.json({ limit: '100kb' });
+  const uploadJson = express.json({ limit: '5mb' });
+  app.use((req, res, next) => (req.path.startsWith('/api/documents') ? uploadJson : smallJson)(req, res, next));
   if (env.NODE_ENV === 'development') app.use(morgan('dev'));
 
   app.get('/api/health', async (_req, res) => {
@@ -43,7 +49,9 @@ export function createApp() {
     } catch {
       database = 'down';
     }
-    res.status(database === 'up' ? 200 : 503).json({ status: 'ok', database, time: new Date().toISOString() });
+    // codeKey: a short fingerprint of the pickup / delivery code key (never the key). Every
+    // laptop on the shared database must show the same codeKey, or codes fail across laptops.
+    res.status(database === 'up' ? 200 : 503).json({ status: 'ok', database, time: new Date().toISOString(), codeKey: otpKeyFingerprint });
   });
 
   app.use('/api', apiLimiter);
@@ -62,6 +70,8 @@ export function createApp() {
   app.use('/api/reliability', reliabilityRoutes);
   app.use('/api/notifications', notificationRoutes);
   app.use('/api/admin', adminRoutes);
+  app.use('/api/documents', documentRoutes); // certificates, CNIC / face pictures, licences, vehicle papers
+  app.use('/api/public', publicRoutes); // registered restaurants (home page and NGO portal), fare table, reasons
 
   // ---- Member 2 modules
   app.use('/api/food', foodPreventionRoutes); // M2 forecast and prevention

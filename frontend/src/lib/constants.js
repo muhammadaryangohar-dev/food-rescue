@@ -11,8 +11,49 @@ export const NGO_TYPE_LABEL = {
   SHELTER: 'Shelter',
   OTHER: 'Other',
 };
-export const VEHICLE_LABEL = { BICYCLE: 'Bicycle', MOTORBIKE: 'Motorbike', RICKSHAW: 'Rickshaw', CAR: 'Car' };
-export const VEHICLE_CAPACITY = { BICYCLE: 20, MOTORBIKE: 40, RICKSHAW: 120, CAR: 150 };
+// Riders choose motorbike, car or pickup (bicycle and rickshaw were removed on 2026-12-13;
+// they stay in the labels so older riders' records still read well)
+export const VEHICLE_LABEL = { MOTORBIKE: 'Motorbike', CAR: 'Car', PICKUP: 'Pickup', BICYCLE: 'Bicycle', RICKSHAW: 'Rickshaw' };
+export const VEHICLE_CHOICES = ['MOTORBIKE', 'CAR', 'PICKUP'];
+export const VEHICLE_CAPACITY = { MOTORBIKE: 40, CAR: 150, PICKUP: 300, BICYCLE: 20, RICKSHAW: 120 };
+
+// Food authority by city (restaurant sign-up)
+export const CITY_AUTHORITY = { Islamabad: 'Islamabad Food Authority', Rawalpindi: 'Punjab Food Authority' };
+export const cityOfArea = (area) => (/rawalpindi/i.test(area ?? '') || /^bahria town/i.test(area ?? '') ? 'Rawalpindi' : 'Islamabad');
+
+export const DOCUMENT_LABEL = {
+  FOOD_CERTIFICATE: 'Food authority certificate',
+  OWNER_CNIC: "Owner's CNIC",
+  RIDER_CNIC: 'CNIC picture',
+  RIDER_FACE: 'Face photo',
+  DRIVING_LICENCE: 'Driving licence',
+  VEHICLE_DOCUMENT: 'Vehicle registration papers',
+};
+
+export const EVENT_TYPE_LABEL = {
+  MEHNDI: 'Mehndi / Mayun', BARAAT: 'Baraat', WALIMA: 'Walima', NIKAH: 'Nikah', ENGAGEMENT: 'Engagement (mangni)',
+  BIRTHDAY: 'Birthday', AQIQA: 'Aqiqa', CORPORATE: 'Corporate dinner', CONFERENCE: 'Conference / seminar',
+  EDUCATIONAL: 'Educational (convocation, school or college)', GOVERNMENT: 'Government function',
+  RELIGIOUS: 'Religious gathering (Milad, Iftar, Quran khwani)', CHARITY: 'Charity dinner', OTHER: 'Other event',
+};
+
+export const EXCEPTION_KIND_LABEL = {
+  SPECIAL_DAY: "Special day (Father's Day, Eid...)",
+  GOOD_WEATHER: 'Good weather',
+  BAD_WEATHER: 'Bad weather',
+  LOCAL_EVENT: 'Local event nearby',
+  OTHER: 'Other',
+};
+
+export const HANDOVER_STEP_LABEL = {
+  WAITING_FOR_RIDER: 'Waiting for a rider',
+  GOING_TO_RESTAURANT: 'On the way to the restaurant',
+  AT_RESTAURANT: 'At the restaurant',
+  GOING_TO_NGO: 'On the way to the NGO',
+  AT_NGO: 'At the NGO',
+  DONE: 'Delivered',
+  CANCELLED: 'Cancelled',
+};
 
 export const REPORT_TYPE_LABEL = {
   NO_SHOW: 'Someone did not show up',
@@ -65,6 +106,11 @@ export const STATUS = {
   NONE: ['No warnings', 'good'],
   WARNING: ['Warning', 'warn'],
   FINAL_WARNING: ['Final warning', 'bad'],
+  BLOCKED: ['Blocked', 'bad'],
+  // "Why wasn't I matched?"
+  OFFERED: ['Offered', 'good'],
+  ELIGIBLE: ['Eligible', 'info'],
+  NOT_OFFERED: ['Not offered', 'neutral'],
 };
 
 export const SCORE_PARTS = [

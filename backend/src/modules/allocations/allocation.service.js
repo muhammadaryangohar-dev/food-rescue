@@ -11,12 +11,11 @@ import { listingQuantity, requestQuantity, RELEASABLE } from '../../lib/quantiti
 import { getNumber } from '../../lib/config.js';
 import { conflict, notFound, forbidden, gone, badRequest } from '../../lib/errors.js';
 import { ownsRequest, orgCanAct } from '../../lib/access.js';
-import { newNonce, deriveOtp, hashOtp } from '../../lib/otp.js';
+import { newNonce } from '../../lib/otp.js';
 import { sweepLocked } from './sweep.service.js';
 import { triggerMatching } from '../matching/matching.trigger.js';
 import { pkTimeLabel } from '../../lib/time.js';
-import { haversineKm } from '../../lib/haversine.js';
-import { inWorkingHours, riderPoint } from '../../lib/riders.js';
+import { inWorkingHours } from '../../lib/riders.js';
 
 const minutesFromNow = (m) => new Date(Date.now() + m * 60_000);
 const earliest = (...dates) => new Date(Math.min(...dates.filter(Boolean).map((d) => new Date(d).getTime())));
@@ -88,7 +87,9 @@ export async function createAllocationLocked(tx, { listingId, requestId, quantit
   if (request.requiredBy <= now) throw conflict('Request is past its required-by time');
   if (!donorVerified(listing)) throw conflict('Donor is not verified or its food licence has expired');
   if (request.ngo.verificationStatus !== 'VERIFIED') throw conflict('NGO is not verified');
-  if (listing.categoryId !== request.categoryId) throw conflict('Food category does not match the request');
+  // Same category, or an equivalent one (restaurant and event lists share a matchGroup)
+  const sameGroup = listing.category?.matchGroup && listing.category.matchGroup === request.category?.matchGroup;
+  if (listing.categoryId !== request.categoryId && !sameGroup) throw conflict('Food category does not match the request');
   if (!Number.isInteger(quantity) || quantity <= 0) throw badRequest('Quantity must be a positive whole number');
   if ((await declinedPairs(tx, { listingIds: [listingId], requestIds: [requestId] })).size > 0) {
     throw conflict('This NGO already declined an offer of this food (rejected, cancelled or did not answer), so it will not be offered again', { code: 'ALREADY_DECLINED' });
@@ -220,43 +221,38 @@ export async function acceptAllocation(user, allocationId, { selfCollect = false
     await tx.allocation.update({ where: { id: allocation.id }, data: { status: 'ACCEPTED', pickupDeadline, decisionReason: null } });
     await recordTransition(tx, { entity: ENTITY.ALLOCATION, entityId: allocation.id, from: 'PROPOSED', to: 'ACCEPTED', reason: selfCollect ? 'Accepted (NGO will self-collect)' : 'Accepted', actorUserId: user.id });
 
-    // Create the rescue task with its two one-time codes
-    const nonce = newNonce();
+    // Create the rescue task. No handover codes yet: they are made when the collector
+    // presses "I have arrived" (pickup code at the restaurant, delivery code at the NGO).
     const task = await tx.rescueTask.create({
       data: {
         allocationId: allocation.id,
         collectorType: selfCollect ? 'NGO' : 'VOLUNTEER',
         status: selfCollect ? 'CLAIMED' : 'OPEN',
-        otpNonce: nonce,
-        pickupOtpHash: hashOtp(deriveOtp(nonce, 'PICKUP')),
-        deliveryOtpHash: hashOtp(deriveOtp(nonce, 'DELIVERY')),
+        otpNonce: newNonce(),
         otpExpiresAt: listing.safeUntil,
         claimDeadline: selfCollect ? pickupDeadline : null,
+        claimedAt: selfCollect ? now : null,
       },
     });
     await recordTransition(tx, { entity: ENTITY.TASK, entityId: task.id, from: null, to: task.status, reason: selfCollect ? 'NGO self-collect' : 'Waiting for a volunteer', actorUserId: user.id });
 
     await notifyUsers(tx, await listingDonorUserIds(tx, listing), {
       type: 'OFFER_ACCEPTED',
-      message: `${request.ngo?.name || 'An NGO'} accepted ${allocation.quantity} servings from listing #${listing.id}. ${selfCollect ? 'The NGO will collect it.' : 'A Food Rider will collect it.'} Your pickup code is in the task screen.`,
+      message: `${request.ngo?.name || 'An NGO'} accepted ${allocation.quantity} servings from listing #${listing.id}. ${selfCollect ? 'The NGO will collect it.' : 'A Food Rider will collect it.'} When the collector arrives they show you a pickup code: enter it before handing over the food.`,
       link: `/donor/listings/${listing.id}`,
     });
     if (!selfCollect) {
-      // Riders on duty, inside their working hours, and either riders of this donor / NGO or
-      // working near the pickup (their area within their work radius, or no area set)
+      // The NGO's own riders (since 2026-12-13 riders take only their NGOs' tasks) who are
+      // on duty and inside their working hours
       const limit = await getNumber('VOLUNTEER_NO_SHOW_LIMIT', tx);
       const candidates = await tx.volunteerProfile.findMany({
-        where: { approvalStatus: 'VERIFIED', onDuty: true, noShowCount: { lt: limit }, user: { active: true } },
-        select: { userId: true, serviceArea: true, workRadiusKm: true, availableFromHour: true, availableToHour: true, memberships: { where: { status: 'APPROVED', organisationId: { in: [listing.organisationId, request.ngoId] } }, select: { id: true } } },
+        where: {
+          approvalStatus: 'VERIFIED', onDuty: true, noShowCount: { lt: limit }, user: { active: true },
+          memberships: { some: { status: 'APPROVED', organisationId: request.ngoId } },
+        },
+        select: { userId: true, availableFromHour: true, availableToHour: true },
       });
-      const volunteers = candidates.filter((v) => {
-        if (!inWorkingHours(v)) return false;
-        if (v.memberships.length) return true;
-        const home = riderPoint(v);
-        if (!home) return !v.serviceArea || v.serviceArea.toLowerCase() === listing.area.toLowerCase();
-        const km = haversineKm(home.latitude, home.longitude, listing.latitude, listing.longitude);
-        return km === null ? v.serviceArea.toLowerCase() === listing.area.toLowerCase() : km <= v.workRadiusKm;
-      });
+      const volunteers = candidates.filter((v) => inWorkingHours(v));
       // Near-expiry food: the notice is marked urgent (same rule as the sweep's alert)
       const urgent = listing.safeUntil - now < (await getNumber('NEAR_EXPIRY_HOURS', tx)) * 3_600_000;
       await notifyUsers(tx, volunteers.map((v) => v.userId), {

@@ -39,6 +39,23 @@ npm run dev
 
 This rebuilds local files only; it does not touch the database. If you see `EPERM`, the server is still running.
 
+## Screens for the 2026-12-13 rules
+
+| Who | What changed |
+|---|---|
+| Sign-up | Restaurants and marquees: city, authority (IFA / PFA), owner name and CNIC, certificate upload (read automatically). Riders: driving licence, vehicle registration, CNIC picture and face photo; vehicles are motorbike, car or pickup |
+| Log in | One tab per role (`portal`); what you typed stays after an error |
+| Profile | Documents section (upload, open), Vehicles section for riders (add, switch, remove, papers) |
+| Rider | Status card (admin check, NGOs, missing documents, next step), "My NGOs" page with "Already applied", live location while on duty, tasks too big for the vehicle are marked, "I have arrived" buttons, pickup code on the rider's screen, counts with reasons, give back a task with a reason, earnings |
+| Restaurant | "Handovers": enter the code the collector shows, plus its own count; restaurant categories only |
+| NGO | Delivery code appears when the rider arrives; "how many arrived" count; Food Riders approval with documents, CNIC/face check and responsibility terms; reason dropdowns; Rider pay page; Restaurants page |
+| Marquee | Event type dropdown with a suggested traditional menu; event food categories |
+| Admin | Approvals newest first with licence problems, certificate scan, documents, licence correction, block / unblock, reason codes, rider check and details popup |
+| Planner | Forecast factors (weekend, season, busy days, bakery) and a "busy and quiet days" list |
+| Home | Registered restaurants and marquees ("their leftover food is going to people in need") |
+
+Shared pieces: `components/domain/Documents.jsx` (file upload, document list, reason dropdown) and the new `ArrivedButton` / `CodeEntry` modes in `components/domain/Handover.jsx`.
+
 ## Layout
 
 ```

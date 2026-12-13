@@ -8,6 +8,7 @@ import { useAction } from '../../context/ToastContext.jsx';
 import { useApi, useNow, useTitle } from '../../hooks/useApi.js';
 import { eventBody, leftoversBody } from '../../lib/payloads.js';
 import { dateTime, fromLocalInput, num, relative, time, toLocalInput } from '../../lib/format.js';
+import { EVENT_TYPE_LABEL } from '../../lib/constants.js';
 import { Async, Button, ButtonLink, Checkbox, ConfirmDialog, DataTable, EmptyState, Field, Figures, FormError, Input, Notice, PageHeader, Panel, Section, Select, Status, Tabs } from '../../components/ui/index.jsx';
 import { VerificationNotice, useCategories } from '../../components/domain/Common.jsx';
 import { Board, BoardEmpty, BoardLink, Columns, Shortcuts, Welcome, greeting } from '../../components/ui/dashboard.jsx';
@@ -30,7 +31,7 @@ function EventRows({ events, action, bare }) {
           </span>
           <div className="min-w-0 flex-1 basis-44">
             <Link to={`/caterer/events/${e.id}`} className="link">{e.name}</Link>
-            <p className="text-ink-soft text-sm">{time(e.date)} · {e.venue} · {num(e.expectedGuests)} guests</p>
+            <p className="text-ink-soft text-sm">{e.eventType ? `${EVENT_TYPE_LABEL[e.eventType]} · ` : ""}{time(e.date)} · {e.venue} · {num(e.expectedGuests)} guests</p>
             <p className="text-ink-soft text-[0.82rem]">{e.estimate.plannedServings} servings planned for about {e.estimate.neededServings} needed{e.listings.length > 0 && ` · ${e.listings.length} leftover listing(s)`}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2"><Status value={e.status} />{action?.(e)}</div>
@@ -129,7 +130,7 @@ export function Events() {
 
 // ---------------------------------------------------------------- create / edit
 
-const blankEvent = () => ({ name: '', date: toLocalInput(Date.now() + 86_400_000), venue: '', expectedGuests: '', servingsPerGuest: '1', plans: [] });
+const blankEvent = () => ({ eventType: '', name: '', date: toLocalInput(Date.now() + 86_400_000), venue: '', expectedGuests: '', servingsPerGuest: '1', plans: [], useSuggestedMenu: true });
 
 export function EventForm() {
   const { id } = useParams();
@@ -150,7 +151,7 @@ export function EventForm() {
   useEffect(() => {
     const e = existing.data;
     if (!e) return;
-    setF({ name: e.name, date: toLocalInput(e.date), venue: e.venue, expectedGuests: String(e.expectedGuests), servingsPerGuest: String(e.servingsPerGuest), plans: e.foodPlans.map((p) => ({ foodItemId: String(p.foodItemId), plannedServings: String(p.plannedServings) })) });
+    setF({ eventType: e.eventType ?? '', useSuggestedMenu: false, name: e.name, date: toLocalInput(e.date), venue: e.venue, expectedGuests: String(e.expectedGuests), servingsPerGuest: String(e.servingsPerGuest), plans: e.foodPlans.map((p) => ({ foodItemId: String(p.foodItemId), plannedServings: String(p.plannedServings) })) });
   }, [existing.data]);
 
   // Same arithmetic as the server's estimate, shown while typing
@@ -168,10 +169,13 @@ export function EventForm() {
     const chosen = f.plans.filter((p) => p.foodItemId);
     if (new Set(chosen.map((p) => p.foodItemId)).size !== chosen.length) found.plans = 'Each menu item can appear only once in a food plan';
     if (f.plans.some((p) => !p.foodItemId || !(Number(p.plannedServings) >= 1))) found.plans = 'Choose a dish and at least 1 serving on every line, or remove the line';
+    if (!f.eventType) found.eventType = 'Choose the kind of event';
     setErrors(found);
     setError(null);
     if (Object.keys(found).length) return;
-    run(() => (editing ? eventApi.update(id, eventBody(f)) : eventApi.create(eventBody(f))), {
+    // A new event with no dishes chosen starts from the suggested menu for its type
+    const createBody = { ...eventBody(f), ...(f.useSuggestedMenu && f.plans.length === 0 ? { useSuggestedMenu: true } : {}) };
+    run(() => (editing ? eventApi.update(id, eventBody(f)) : eventApi.create(createBody)), {
       success: editing ? 'Event updated.' : 'Event planned.',
       onDone: (saved) => navigate(`/caterer/events/${saved.id}`),
       onError: (err) => { setError(err); setErrors(err.fieldErrors); return true; },
@@ -187,7 +191,8 @@ export function EventForm() {
       <form onSubmit={submit} noValidate className="grid gap-5">
         <FormError error={error} />
         <Panel className="grid gap-4 sm:grid-cols-2">
-          <Field label="Event name" error={errors.name} className="sm:col-span-2"><Input {...bind('name')} placeholder="e.g. Walima reception" maxLength={120} /></Field>
+          <Field label="Kind of event" error={errors.eventType}><Select {...bind('eventType')} placeholder="Choose one" options={Object.entries(EVENT_TYPE_LABEL)} /></Field>
+          <Field label="Event name" error={errors.name}><Input {...bind('name')} placeholder="e.g. Walima reception" maxLength={120} /></Field>
           <Field label="Date and time" hint="Pakistan time" error={errors.date}><Input type="datetime-local" {...bind('date')} /></Field>
           <Field label="Venue" error={errors.venue}><Input {...bind('venue')} maxLength={200} /></Field>
           <Field label="Expected guests" error={errors.expectedGuests}><Input type="number" min={1} inputMode="numeric" {...bind('expectedGuests')} /></Field>
@@ -209,6 +214,7 @@ export function EventForm() {
           </div>
           <Button variant="quiet" size="sm" className="mt-3" onClick={() => setF((v) => ({ ...v, plans: [...v.plans, { foodItemId: '', plannedServings: '' }] }))}>Add a dish to the plan</Button>
           {errors.plans && <p className="mt-2 text-sm font-medium text-danger" role="alert">{errors.plans}</p>}
+          {f.eventType && <SuggestedMenu eventType={f.eventType} guests={Number(f.expectedGuests) || 100} editing={editing} useIt={f.useSuggestedMenu && f.plans.length === 0} onUse={(v) => setF((x) => ({ ...x, useSuggestedMenu: v }))} eventId={id} onApplied={(saved) => navigate(`/caterer/events/${saved.id}`)} />}
           {needed > 0 && <Notice tone={planned > needed ? 'warn' : 'sand'} className="mt-4">About {needed} servings needed; {planned} planned.{planned > needed && ` About ${planned - needed} may be left over.`} This is for information only.</Notice>}
         </Panel>
         <Button type="submit" size="lg" className="justify-self-start" loading={!!pending} disabled={!user.verified}>{editing ? 'Save event' : 'Create event'}</Button>
@@ -218,10 +224,27 @@ export function EventForm() {
   );
 }
 
+/** The traditional menu for the event type, sized for the guests (servings follow the guest count). */
+function SuggestedMenu({ eventType, guests, editing, useIt, onUse, eventId, onApplied }) {
+  const types = useApi(() => eventApi.types(guests), [guests]);
+  const [run, pending] = useAction();
+  const menu = types.data?.find((t) => t.type === eventType)?.suggestedMenu ?? [];
+  if (!menu.length) return null;
+  return (
+    <div className="bg-sand mt-4 rounded-lg p-4">
+      <p className="font-semibold">Suggested menu for a {EVENT_TYPE_LABEL[eventType]} of {guests} guests</p>
+      <ul className="mt-2 grid gap-1 text-sm sm:grid-cols-2">{menu.map((d) => <li key={d.name}>{d.name} <span className="text-ink-soft">({d.category}): {d.plannedServings} servings</span></li>)}</ul>
+      {editing
+        ? <Button size="sm" className="mt-3" loading={!!pending} onClick={() => run(() => eventApi.suggestedMenu(eventId, eventType), { success: 'Food plan replaced with the suggested menu.', onDone: onApplied })}>Use this menu (replaces the plan)</Button>
+        : <Checkbox className="mt-3" label="Start with this menu (you can edit it after creating the event)" checked={useIt} onChange={(e) => onUse(e.target.checked)} />}
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------- detail and leftovers
 
 function Leftovers({ event, onDone }) {
-  const categories = useCategories();
+  const categories = useCategories('EVENT');
   const [rows, setRows] = useState(() => event.foodPlans.slice(0, 1).map((p) => ({ categoryId: String(p.foodItem.categoryId), description: p.foodItem.name, quantity: '' })));
   const [safe, setSafe] = useState(false);
   const [problem, setProblem] = useState(null);
@@ -250,7 +273,7 @@ function Leftovers({ event, onDone }) {
   return (
     <Panel>
       <h2 className="text-xl font-bold">What was left?</h2>
-      <p className="mb-4 text-ink-soft">Each line becomes a listing for NGOs. By default it counts as prepared at the event time, safe for its category's hours, with collection closing one hour before that.</p>
+      <p className="mb-4 text-ink-soft">Each line becomes a listing for NGOs. By default it counts as prepared at the event time, safe for its category's hours, with collection closing early enough for a rider to reach the nearest NGO in time.</p>
       <form onSubmit={submit} noValidate className="grid gap-4">
         <FormError error={problem} />
         {rows.map((r, i) => (

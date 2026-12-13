@@ -17,8 +17,27 @@ export function licenceExpired(org, now = new Date()) {
  * food licence is still valid (only licensed restaurants and marquees/caterers donate).
  */
 export function orgCanAct(org, now = new Date()) {
-  if (!org || org.verificationStatus !== 'VERIFIED') return false;
+  if (!org || org.verificationStatus !== 'VERIFIED' || org.blockedAt) return false;
   return org.type === 'NGO' || !licenceExpired(org, now);
+}
+
+/** City of a donor business from its area: Rawalpindi areas and Bahria Town are in Rawalpindi. */
+export function cityOfArea(area) {
+  const a = String(area || '').toLowerCase();
+  return a.includes('rawalpindi') || a.startsWith('bahria town') ? 'Rawalpindi' : 'Islamabad';
+}
+
+// Each city's food authority (change list item 3)
+export const AUTHORITY_FOR_CITY = { Islamabad: 'Islamabad Food Authority', Rawalpindi: 'Punjab Food Authority' };
+export const AUTHORITIES = Object.values(AUTHORITY_FOR_CITY);
+
+/** "IFA", "ifa", "Islamabad food authority" -> "Islamabad Food Authority"; unknown -> null. */
+export function normaliseAuthority(input) {
+  const s = String(input || '').trim().toLowerCase();
+  if (!s) return null;
+  if (s === 'ifa' || s === 'ipa' || s.startsWith('islamabad') || s.startsWith('ict')) return 'Islamabad Food Authority';
+  if (s === 'pfa' || s.startsWith('punjab')) return 'Punjab Food Authority';
+  return null;
 }
 
 /** Is this user (loaded with organisation/volunteerProfile) verified? */
@@ -48,6 +67,10 @@ export function isCollector(user, task, request) {
 export function publicUser(user) {
   if (!user) return null;
   const { passwordHash, ...rest } = user;
+  if (rest.organisation) {
+    const { ownerCnicHash, ...org } = rest.organisation;
+    rest.organisation = org;
+  }
   if (rest.volunteerProfile) {
     const { cnicHash, ...profile } = rest.volunteerProfile;
     rest.volunteerProfile = profile;

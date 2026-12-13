@@ -1,5 +1,7 @@
-// An organisation's own Food Riders: applications, approval after a CNIC check,
-// suspension and removal. Used by restaurants, caterers and NGOs.
+// An NGO's own Food Riders (since 2026-12-13 riders work for NGOs only): applications,
+// approval after a CNIC check and acceptance of responsibility, suspension and removal,
+// with a reason from the list. The NGO sees each rider's CNIC picture, face photo,
+// driving licence and vehicle papers.
 import { useState } from 'react';
 import { Bike, Phone, Star } from 'lucide-react';
 import { riderApi } from '../../api/index.js';
@@ -12,25 +14,30 @@ import { Async, Button, Checkbox, ConfirmDialog, EmptyState, Facts, Modal, Notic
 import { Avatar, Board, Columns, MiniStats } from '../../components/ui/dashboard.jsx';
 import { Stars } from '../../components/domain/RatingPanel.jsx';
 import { VerificationNotice } from '../../components/domain/Common.jsx';
+import { DocumentList, ReasonPicker, reasonBody } from '../../components/domain/Documents.jsx';
 
 const GROUPS = { applications: ['PENDING'], active: ['APPROVED'], suspended: ['SUSPENDED'], past: ['REJECTED', 'REMOVED', 'LEFT', 'EXPIRED'] };
 const ACTION = {
   REJECT: { title: 'Reject this application?', label: 'Reject application', done: 'Application rejected.', note: 'The rider must wait before applying to you again.' },
-  SUSPEND: { title: 'Suspend this rider?', label: 'Suspend rider', done: 'Rider suspended.', note: 'They cannot take food from or to your organisation while suspended.' },
+  SUSPEND: { title: 'Suspend this rider?', label: 'Suspend rider', done: 'Rider suspended.', note: 'They cannot take your tasks while suspended. Reinstate them to lift it.' },
   REMOVE: { title: 'Remove this rider?', label: 'Remove rider', done: 'Rider removed.', note: 'This ends their membership. They must wait before applying again.' },
 };
 
 function Approve({ member, onClose, onDone }) {
   const [checked, setChecked] = useState(false);
+  const [terms, setTerms] = useState(false);
+  const termsText = useApi(() => riderApi.terms(), []);
   const [run, pending] = useAction();
   return (
-    <Modal open onClose={onClose} title={`Approve ${member.rider.name}`}>
-      <form onSubmit={(e) => { e.preventDefault(); run(() => riderApi.decide(member.id, { action: 'APPROVE', cnicChecked: true }), { success: `${member.rider.name} can now ride for you.`, onDone: async () => { onClose(); await onDone(); } }); }} className="grid gap-4">
-        <Notice tone="sand">Ask to see the original CNIC card in person. The card's last 4 digits must be <strong className="font-mono">{member.rider.cnicLast4}</strong>.</Notice>
-        <Checkbox label="I have checked the rider's original CNIC card in person" checked={checked} onChange={(e) => setChecked(e.target.checked)} />
+    <Modal open onClose={onClose} title={`Approve ${member.rider.name}`} wide>
+      <form onSubmit={(e) => { e.preventDefault(); run(() => riderApi.decide(member.id, { action: 'APPROVE', cnicChecked: true, termsAccepted: true }), { success: `${member.rider.name} can now ride for you.`, onDone: async () => { onClose(); await onDone(); } }); }} className="grid gap-4">
+        <Notice tone="sand">Meet the rider. The CNIC card's last 4 digits must be <strong className="font-mono">{member.rider.cnicLast4}</strong>{member.rider.drivingLicenceNumber && <>; driving licence <strong className="font-mono">{member.rider.drivingLicenceNumber}</strong></>}. Compare their face with the photo below.</Notice>
+        <DocumentList documents={member.rider.documents} empty="The rider has not uploaded any documents yet." />
+        <Checkbox label="I have checked the rider's original CNIC card and face in person" checked={checked} onChange={(e) => setChecked(e.target.checked)} />
+        <Checkbox label="We accept responsibility for this rider" hint={termsText.data} checked={terms} onChange={(e) => setTerms(e.target.checked)} />
         <div className="flex justify-end gap-2">
           <Button variant="quiet" onClick={onClose}>Go back</Button>
-          <Button type="submit" disabled={!checked} loading={!!pending}>Approve rider</Button>
+          <Button type="submit" disabled={!checked || !terms} loading={!!pending}>Approve rider</Button>
         </div>
       </form>
     </Modal>
@@ -51,6 +58,8 @@ function RiderCard({ member, onAction }) {
           <div className="mt-2 flex flex-wrap gap-2">
             <Status value={member.status} label={member.status === 'PENDING' ? 'Waiting for your decision' : member.status === 'REJECTED' ? 'Rejected' : undefined} />
             {member.status === 'APPROVED' && <Tag tone={rider.onDuty ? 'good' : 'neutral'}>{rider.onDuty ? 'On duty' : 'Off duty'}</Tag>}
+            {rider.adminCheck !== 'VERIFIED' && <Tag tone="warn">Admin check not passed</Tag>}
+            {member.termsAcceptedAt && <Tag tone="info" icon={false}>Your responsibility</Tag>}
             {record && record.warning !== 'NONE' && <Status value={record.warning} />}
           </div>
         </div>
@@ -73,15 +82,18 @@ function RiderCard({ member, onAction }) {
         <summary className="text-green cursor-pointer text-sm font-bold">More details</summary>
         <Facts columns={3} className="mt-3" items={[
           ['CNIC ends in', rider.cnicLast4],
+          ['Driving licence', rider.drivingLicenceNumber],
+          ['Vehicles', rider.vehicles?.length ? rider.vehicles.map((v) => `${VEHICLE_LABEL[v.type]}${v.registrationNumber ? ` ${v.registrationNumber}` : ''}${v.isActive ? ' (in use)' : ''}`).join(', ') : null],
           ['Applied', date(member.appliedAt)],
           ['Emergency contact', rider.emergencyContact && `${rider.emergencyContact.name}, ${rider.emergencyContact.phone}`],
           ['Reliability', record?.reliability ? <Status value={record.reliability.level} /> : null],
           ['Badges', record?.badges.length ? record.badges.map((b) => b.label).join(', ') : null],
         ]} />
+        <div className="mt-3"><DocumentList documents={rider.documents} empty="No documents uploaded." /></div>
       </details>
 
       <div className="border-line mt-4 flex flex-wrap justify-end gap-2 border-t pt-4">
-        {member.status === 'PENDING' && (<><Button variant="quiet" size="sm" onClick={() => onAction('REJECT', member)}>Reject</Button><Button size="sm" onClick={() => onAction('APPROVE', member)}>Check CNIC and approve</Button></>)}
+        {member.status === 'PENDING' && (<><Button variant="quiet" size="sm" onClick={() => onAction('REJECT', member)}>Reject</Button><Button size="sm" disabled={rider.adminCheck !== 'VERIFIED'} onClick={() => onAction('APPROVE', member)}>Check documents and approve</Button></>)}
         {accepted && <Button variant="danger" size="sm" onClick={() => onAction('REMOVE', member)}>Remove</Button>}
         {member.status === 'APPROVED' && <Button variant="quiet" size="sm" onClick={() => onAction('SUSPEND', member)}>Suspend</Button>}
         {member.status === 'SUSPENDED' && <Button size="sm" onClick={() => onAction('REINSTATE', member)}>Reinstate</Button>}
@@ -118,17 +130,18 @@ export default function OrganisationRiders() {
   const query = useApi(() => riderApi.organisationRiders(), [], { poll: 45_000 });
   const [tab, setTab] = useState(null);
   const [dialog, setDialog] = useState(null);
+  const [reason, setReason] = useState({});
   const [run, pending] = useAction();
 
   const onAction = (action, member) => {
     if (action === 'REINSTATE') run(() => riderApi.decide(member.id, { action }), { success: 'Rider reinstated.', onDone: query.reload });
-    else setDialog({ action, member });
+    else { setReason({}); setDialog({ action, member }); }
   };
   const info = dialog && ACTION[dialog.action];
 
   return (
     <>
-      <PageHeader title="Food Riders" description="Riders apply to work with you. Check each rider's CNIC card in person before approving them." />
+      <PageHeader title="Food Riders" description="Riders apply to ride for your NGO after an administrator has checked them. Meet each rider, check their CNIC and face, and approve: your NGO then takes responsibility for them and pays them per completed ride." />
       <VerificationNotice />
       <Columns aside={<OwnRating />}>
       <div className="min-w-0">
@@ -150,9 +163,12 @@ export default function OrganisationRiders() {
       </Columns>
       {dialog?.action === 'APPROVE' && <Approve member={dialog.member} onClose={() => setDialog(null)} onDone={query.reload} />}
       <ConfirmDialog open={!!info} onClose={() => setDialog(null)} title={info?.title} confirmLabel={info?.label} danger pending={!!pending}
-        reason={{ label: 'Reason (the rider will see this)', required: true }}
-        onConfirm={(reason) => run(() => riderApi.decide(dialog.member.id, { action: dialog.action, reason }), { success: info.done, onDone: query.reload })}>
-        {info?.note}
+        onConfirm={() => {
+          const r = reasonBody(reason);
+          return run(() => riderApi.decide(dialog.member.id, { action: dialog.action, ...(r.reasonCode ? { reasonCode: r.reasonCode } : {}), ...(r.note ? { reason: r.note } : {}) }), { success: info.done, onDone: query.reload });
+        }}>
+        <p className="mb-3">{info?.note}</p>
+        <ReasonPicker list="riderRejection" value={reason} onChange={setReason} label="Reason (the rider will see this)" />
       </ConfirmDialog>
     </>
   );

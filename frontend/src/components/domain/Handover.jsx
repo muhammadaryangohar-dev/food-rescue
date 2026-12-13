@@ -1,11 +1,14 @@
-// Pickup and delivery codes. The donor sees the pickup code, the NGO sees the
-// delivery code, and the collector types in what they are told face to face.
+// Pickup and delivery codes (2026-12-13 rules). Codes are made when the collector presses
+// "I have arrived": at the restaurant the COLLECTOR sees the pickup code and shows it to the
+// restaurant, which enters it; at the NGO the NGO sees the delivery code and reads it to the
+// collector, who enters it. Both sides then confirm how many servings changed hands.
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { KeyRound, Lock } from 'lucide-react';
+import { KeyRound, Lock, MapPinned } from 'lucide-react';
 import { taskApi } from '../../api/index.js';
 import { useAction } from '../../context/ToastContext.jsx';
 import { Button, Field, Input, Notice, cx } from '../ui/index.jsx';
+import { ReasonPicker, reasonBody } from './Documents.jsx';
 
 // Both codes look alike; the label and a small dot say which is which
 const CODE_DOT = { pickup: 'bg-clay', delivery: 'bg-green' };
@@ -57,24 +60,38 @@ export function HandoverRow({ quantity, title, subtitle, meta, code, kind, to, l
 }
 
 /**
- * type: 'pickup' | 'deliver'. `max` is the most servings that can be recorded.
- * Wrong codes show the tries left; the fifth wrong one locks the task (423).
+ * action: 'pickup' | 'deliver' (with the 6-digit code) or 'pickupCount' | 'deliveryCount'
+ * (the other side's own count, no code). `max` is the most servings that can be recorded,
+ * `expected` what should change hands: entering less asks for a reason (change list items
+ * 58-60). Wrong codes show the tries left; the fifth wrong one locks the task (423).
  */
-export function CodeEntry({ taskId, type, max, onDone, giver }) {
+export function CodeEntry({ taskId, type, action = type, max, expected = max, onDone, giver, quantityLabel, quantityHint, submitLabel }) {
   const [code, setCode] = useState('');
-  const [quantity, setQuantity] = useState(String(max));
+  const [quantity, setQuantity] = useState(String(expected));
+  const [reason, setReason] = useState({});
   const [problem, setProblem] = useState(null);
   const [run, pending] = useAction();
-  const pickup = type === 'pickup';
+  const withCode = action === 'pickup' || action === 'deliver';
+  const pickupSide = action === 'pickup' || action === 'pickupCount';
+  const q = Number(quantity);
+  const short = Number.isInteger(q) && q < expected;
 
   const submit = (e) => {
     e.preventDefault();
-    const q = Number(quantity);
-    if (!/^\d{6}$/.test(code)) return setProblem({ field: 'code', message: 'The code has 6 digits' });
-    if (!Number.isInteger(q) || q < 1 || q > max) return setProblem({ field: 'quantity', message: `Enter a whole number from 1 to ${max}` });
+    if (withCode && !/^\d{6}$/.test(code)) return setProblem({ field: 'code', message: 'The code has 6 digits' });
+    if (!Number.isInteger(q) || q < 0 || q > max) return setProblem({ field: 'quantity', message: `Enter a whole number from 0 to ${max}` });
+    if (short && !reason.reasonCode) return setProblem({ field: 'reason', message: 'Choose a reason' });
+    if (short && reason.reasonCode === 'OTHER' && !(reason.note ?? '').trim()) return setProblem({ field: 'reason', message: 'Write a short note' });
     setProblem(null);
-    return run(() => (pickup ? taskApi.pickup : taskApi.deliver)(taskId, code, q), {
-      success: (r) => (r.alreadyRecorded ? 'This handover was already recorded.' : pickup ? `Pickup confirmed: ${q} servings.` : `Delivery confirmed: ${q} servings. Thank you.`),
+    const extra = short ? reasonBody(reason) : {};
+    const call = {
+      pickup: () => taskApi.pickup(taskId, code, q, extra),
+      deliver: () => taskApi.deliver(taskId, code, q, extra),
+      pickupCount: () => taskApi.pickupCount(taskId, q, extra),
+      deliveryCount: () => taskApi.deliveryCount(taskId, q, extra),
+    }[action];
+    return run(call, {
+      success: (r) => (r.alreadyRecorded ? 'This was already recorded.' : withCode ? (pickupSide ? `Pickup confirmed: ${q} servings.` : `Delivery confirmed: ${q} servings. Thank you.`) : `Your count is saved: ${q} servings.`),
       onDone: async () => { setCode(''); await onDone?.(); },
       onError: async (err) => {
         if (err.code === 'WRONG_CODE') {
@@ -82,7 +99,11 @@ export function CodeEntry({ taskId, type, max, onDone, giver }) {
           setCode('');
           return true;
         }
-        if (err.status === 423 || err.status === 410) await onDone?.(); // task is now locked or expired
+        if (err.details?.code === 'REASON_REQUIRED') {
+          setProblem({ field: 'reason', message: err.message });
+          return true;
+        }
+        if (err.status === 423 || err.status === 410) await onDone?.(); // task is now locked, or the code ran out
         return false;
       },
     });
@@ -90,18 +111,43 @@ export function CodeEntry({ taskId, type, max, onDone, giver }) {
 
   return (
     <form onSubmit={submit} noValidate className="grid gap-4">
-      <Field label={pickup ? 'Pickup code' : 'Delivery code'} hint={`Ask ${giver} for the 6-digit code.`} error={problem?.field === 'code' ? problem.message : null}>
-        <Input value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" className="!h-14 text-center font-mono !text-2xl tracking-[0.35em]" />
-      </Field>
+      {withCode && (
+        <Field label={pickupSide ? 'Pickup code' : 'Delivery code'} hint={giver ? `Ask ${giver} for the 6-digit code.` : undefined} error={problem?.field === 'code' ? problem.message : null}>
+          <Input value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" className="!h-14 text-center font-mono !text-2xl tracking-[0.35em]" />
+        </Field>
+      )}
       <Field
-        label={pickup ? 'Servings picked up' : 'Servings delivered'}
-        hint={pickup ? 'If there is less food than offered, enter what you actually collected.' : 'Enter what arrived. Any shortfall is recorded as lost on the way.'}
+        label={quantityLabel ?? (pickupSide ? 'Servings picked up' : 'Servings delivered')}
+        hint={quantityHint ?? (pickupSide ? 'If there is less food than offered, enter what actually changed hands.' : 'Enter what arrived. Any shortfall is recorded and reported.')}
         error={problem?.field === 'quantity' ? problem.message : null}
       >
-        <Input type="number" inputMode="numeric" min={1} max={max} value={quantity} onChange={(e) => setQuantity(e.target.value)} />
+        <Input type="number" inputMode="numeric" min={0} max={max} value={quantity} onChange={(e) => setQuantity(e.target.value)} />
       </Field>
-      <Button type="submit" size="lg" loading={!!pending}>{pickup ? 'Confirm pickup' : 'Confirm delivery'}</Button>
+      {short && (
+        <div className="bg-sand rounded-lg p-4">
+          <p className="mb-3 text-sm font-semibold">That is less than the {expected} servings expected. Say why.</p>
+          <ReasonPicker list="handoverShortfall" value={reason} onChange={setReason} label="Reason" />
+          {problem?.field === 'reason' && <p className="text-danger mt-2 text-sm" role="alert">{problem.message}</p>}
+        </div>
+      )}
+      <Button type="submit" size="lg" loading={!!pending}>{submitLabel ?? (withCode ? (pickupSide ? 'Confirm pickup' : 'Confirm delivery') : 'Save my count')}</Button>
     </form>
+  );
+}
+
+/** "I have arrived": makes a fresh code at that stop (pickup code for the collector, delivery code for the NGO). */
+export function ArrivedButton({ taskId, stop, onDone, again }) {
+  const [run, pending] = useAction();
+  const where = stop === 'PICKUP' ? 'the restaurant' : 'the NGO';
+  return (
+    <Button size={again ? 'sm' : 'lg'} variant={again ? 'quiet' : 'primary'} className={again ? '' : 'w-full'} loading={!!pending}
+      onClick={() => run(() => taskApi.arrived(taskId, stop), {
+        success: stop === 'PICKUP' ? 'Your pickup code is ready. Show it to the restaurant.' : 'The NGO now has the delivery code. Ask them to read it to you.',
+        onDone,
+      })}
+    >
+      <MapPinned size={again ? 14 : 18} aria-hidden />{again ? 'Get a new code' : `I have arrived at ${where}`}
+    </Button>
   );
 }
 

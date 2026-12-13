@@ -1,6 +1,13 @@
 // Food Riders (role VOLUNTEER in the code): applications to organisations, the
 // organisation's decisions, the on-duty switch and the rider's record.
 //
+// Since 2026-12-13: an administrator checks a new rider first (CNIC, name, driving licence,
+// vehicle papers). Then the rider applies to up to 3 NGOs (restaurants and marquees no
+// longer take riders); the NGO checks the rider in person, accepts responsibility for them
+// (terms) and approves; one approval is enough to start. The rider answers to that NGO and
+// the NGO pays the rider per completed ride (recorded only). The text below describes the
+// membership states, which are unchanged.
+//
 // A rider applies to up to RIDER_MAX_ORGANISATIONS organisations (NGOs, restaurants,
 // marquees). The organisation checks the rider's CNIC in person and approves; the first
 // approval makes the rider's account VERIFIED. Every change of a membership writes
@@ -21,12 +28,16 @@ import { getNumber } from '../../lib/config.js';
 import { orgCanAct } from '../../lib/access.js';
 import { pkDateLabel } from '../../lib/time.js';
 import { badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
-import { SLOT_STATUSES, refreshRiderApproval, warningLevel } from '../../lib/riders.js';
+import { SLOT_STATUSES, refreshRiderApproval, warningLevel, RIDER_ORG_TYPE, DEFAULT_CAPACITY, VEHICLES } from '../../lib/riders.js';
+import { RIDER_REJECTION_REASONS, reasonText } from '../../lib/reasons.js';
+import { fareTable } from '../../lib/fares.js';
+import { documentsOf } from '../documents/document.service.js';
+import { cancellationSummary } from '../../lib/cancellations.js';
 import { volunteerReliability } from '../tracking/reliability.service.js';
 import { riderRatingSummary } from './rating.service.js';
 
 const DAY = 86_400_000;
-const ORG_SELECT = { id: true, name: true, type: true, area: true, verificationStatus: true, licenceExpiresOn: true };
+const ORG_SELECT = { id: true, name: true, type: true, area: true, verificationStatus: true, licenceExpiresOn: true, blockedAt: true };
 
 function membershipView(m) {
   return {
@@ -58,24 +69,32 @@ export async function myApplications(user) {
   return rows.map(membershipView);
 }
 
-/** Apply to work for an organisation (max RIDER_MAX_ORGANISATIONS at once). */
+/**
+ * Apply to ride for an NGO (max RIDER_MAX_ORGANISATIONS at once). Since 2026-12-13 a rider
+ * applies only after the admin check passed, and only to NGOs; one approval is enough to start.
+ */
 export async function apply(user, { organisationId, note }) {
   const profile = profileOf(user);
   if (!profile.conductAcceptedAt) throw forbidden('Accept the Food Rider code of conduct in your profile before applying.');
-  if (profile.approvalStatus === 'REJECTED') throw forbidden('Your rider account has been blocked by an administrator.');
+  if (profile.approvalStatus === 'REJECTED' || profile.adminCheckStatus === 'REJECTED') throw forbidden('Your rider account has been blocked by an administrator.');
+  if (profile.adminCheckStatus !== 'VERIFIED') {
+    throw forbidden('An administrator first checks your CNIC, name, driving licence and vehicle papers (usually within 24 hours). You can apply to NGOs after that.', { code: 'ADMIN_CHECK_PENDING' });
+  }
 
   const result = await prisma.$transaction(async (tx) => {
     const org = await tx.organisation.findUnique({ where: { id: organisationId }, select: ORG_SELECT });
     if (!org) throw notFound('Organisation');
-    if (!orgCanAct(org)) throw conflict(`${org.name} is not verified (or its food licence has expired), so it cannot take riders right now`);
+    if (org.type !== RIDER_ORG_TYPE) throw badRequest('Food Riders now apply to NGOs only. Choose an NGO.');
+    if (!orgCanAct(org)) throw conflict(`${org.name} is not verified, so it cannot take riders right now`);
 
     const max = await getNumber('RIDER_MAX_ORGANISATIONS', tx);
-    const used = await tx.riderMembership.count({ where: { volunteerId: profile.id, status: { in: SLOT_STATUSES }, organisationId: { not: organisationId } } });
+    const used = await tx.riderMembership.count({ where: { volunteerId: profile.id, status: { in: SLOT_STATUSES }, organisationId: { not: organisationId }, organisation: { type: RIDER_ORG_TYPE } } });
     const existing = await tx.riderMembership.findUnique({ where: { volunteerId_organisationId: { volunteerId: profile.id, organisationId } } });
     if (existing && SLOT_STATUSES.includes(existing.status)) {
-      throw conflict(`You already have a ${existing.status.toLowerCase()} membership with ${org.name}`);
+      const words = { PENDING: `Already applied to ${org.name}. Wait for its answer.`, APPROVED: `You already ride for ${org.name}.`, SUSPENDED: `${org.name} has suspended you. It must lift the suspension first.` };
+      throw conflict(words[existing.status], { code: 'ALREADY_APPLIED', status: existing.status });
     }
-    if (used >= max) throw conflict(`You can apply to or work for at most ${max} organisations. Leave one first.`, { code: 'TOO_MANY_ORGANISATIONS', max });
+    if (used >= max) throw conflict(`You can apply to or ride for at most ${max} NGOs. Leave one first.`, { code: 'TOO_MANY_ORGANISATIONS', max });
     if (existing?.cooldownUntil && existing.cooldownUntil > new Date()) {
       throw conflict(`You can apply to ${org.name} again from ${pkDateLabel(existing.cooldownUntil)}`, { code: 'REAPPLY_COOLDOWN', canApplyAgainFrom: existing.cooldownUntil });
     }
@@ -87,7 +106,7 @@ export async function apply(user, { organisationId, note }) {
     await recordTransition(tx, { entity: ENTITY.RIDER_MEMBERSHIP, entityId: m.id, from: existing?.status ?? null, to: 'PENDING', reason: 'Rider applied', actorUserId: user.id });
     await notifyUsers(tx, await orgUserIds(tx, organisationId), {
       type: 'RIDER_APPLICATION',
-      message: `${user.name} applied to be a Food Rider for ${org.name}. Check their CNIC before approving.`,
+      message: `${user.name} applied to be a Food Rider for ${org.name}. Check their CNIC, face photo and licence before approving: once approved, your NGO is responsible for them.`,
       link: '/organisation/riders',
     });
     return m;
@@ -122,7 +141,8 @@ export async function leave(user, membershipId) {
 export async function setDuty(user, onDuty) {
   const profile = profileOf(user);
   if (onDuty && !profile.conductAcceptedAt) throw forbidden('Accept the Food Rider code of conduct in your profile first.');
-  return prisma.volunteerProfile.update({ where: { id: profile.id }, data: { onDuty }, select: { onDuty: true } });
+  // Going off duty also forgets the last live position (it is only needed while working)
+  return prisma.volunteerProfile.update({ where: { id: profile.id }, data: { onDuty, ...(onDuty ? {} : { liveLatitude: null, liveLongitude: null, liveLocationAt: null }) }, select: { onDuty: true } });
 }
 
 // ---------------------------------------------------------------- organisation side
@@ -132,35 +152,57 @@ function orgOf(user) {
   return user.organisationId;
 }
 
-/** The organisation's riders and applications, with contact details and each rider's record. */
+/** Riders are approved and managed by NGOs only (since 2026-12-13). */
+function ngoOf(user) {
+  const id = orgOf(user);
+  if (user.organisation?.type !== RIDER_ORG_TYPE) throw forbidden('Riders are approved and managed by NGOs. Restaurants and marquees no longer approve riders.');
+  return id;
+}
+
+// The terms an NGO accepts when it approves a rider (item 24)
+export const NGO_RIDER_TERMS =
+  'We have checked this rider\'s CNIC, face photo, driving licence and vehicle papers in person. We know who they are, we accept them as our rider and we take responsibility for them. The rider answers to us for any problem during a delivery.';
+
+/** The NGO's riders and applications, newest first, with contact details, documents and each rider's record. */
 export async function organisationRiders(user, { status } = {}) {
-  const organisationId = orgOf(user);
+  const organisationId = ngoOf(user);
   const rows = await prisma.riderMembership.findMany({
     where: { organisationId, ...(status ? { status: { in: status.split(',') } } : {}) },
-    include: { volunteer: { include: { user: { select: { id: true, name: true, email: true, phone: true } } } } },
+    include: { volunteer: { include: { user: { select: { id: true, name: true, email: true, phone: true } }, vehicles: true } } },
     orderBy: [{ status: 'asc' }, { appliedAt: 'desc' }],
   });
   const records = new Map((await riderRecords(rows.map((r) => r.volunteer))).map((r) => [r.volunteerId, r]));
+  const docs = await prisma.document.findMany({
+    where: { volunteerId: { in: rows.map((r) => r.volunteerId) } },
+    select: { id: true, kind: true, volunteerId: true, vehicleId: true, fileName: true, mimeType: true, createdAt: true },
+    orderBy: { createdAt: 'desc' },
+  });
   return rows.map((m) => {
     const v = m.volunteer;
     // Emergency contact only for riders the organisation has accepted (not for applicants)
     const accepted = m.status === 'APPROVED' || m.status === 'SUSPENDED';
     return {
       ...membershipView(m),
+      termsAcceptedAt: m.termsAcceptedAt,
       rider: {
         volunteerId: v.id,
         name: v.user.name,
         email: v.user.email,
         phone: v.user.phone,
         cnicLast4: v.cnicLast4,
+        drivingLicenceNumber: v.drivingLicenceNumber,
+        adminCheck: v.adminCheckStatus,
         vehicleType: v.vehicleType,
         maxServings: v.maxServings,
+        vehicles: v.vehicles.map((x) => ({ id: x.id, type: x.type, registrationNumber: x.registrationNumber, maxServings: x.maxServings, isActive: x.isActive })),
         serviceArea: v.serviceArea,
         availability: v.availability,
         workingHours: v.availableFromHour == null ? null : { from: v.availableFromHour, to: v.availableToHour },
         onDuty: v.onDuty,
         accountStatus: v.approvalStatus,
         emergencyContact: accepted ? { name: v.emergencyContactName, phone: v.emergencyContactPhone } : null,
+        // CNIC picture, face photo, licence and vehicle papers (open with GET /api/documents/:id/file)
+        documents: docs.filter((d) => d.volunteerId === v.id),
       },
       record: records.get(v.id),
     };
@@ -175,17 +217,31 @@ const ACTIONS = {
   REMOVE: { from: ['APPROVED', 'SUSPENDED'], to: 'REMOVED', verb: 'removed', cooldown: true },
 };
 
-/** The organisation decides on one of its riders or applications. */
-export async function decide(user, membershipId, { action, reason, cnicChecked }) {
-  const organisationId = orgOf(user);
+/**
+ * The NGO decides on one of its riders or applications. Approving needs the CNIC check and
+ * the NGO's acceptance of responsibility (termsAccepted). Rejecting, suspending and
+ * removing need a reason: a code from the list (reasonCode) and / or a written reason.
+ */
+export async function decide(user, membershipId, { action, reason: written, reasonCode, cnicChecked, termsAccepted }) {
+  const organisationId = ngoOf(user);
   const rule = ACTIONS[action];
+  let reason = written ?? null;
+  if (reasonCode) {
+    try {
+      reason = reasonText(RIDER_REJECTION_REASONS, reasonCode, written);
+    } catch (err) {
+      throw badRequest(err.message);
+    }
+  }
   const result = await prisma.$transaction(async (tx) => {
-    const m = await tx.riderMembership.findUnique({ where: { id: membershipId }, include: { organisation: { select: ORG_SELECT }, volunteer: { select: { id: true, userId: true, cnicLast4: true, approvalStatus: true } } } });
+    const m = await tx.riderMembership.findUnique({ where: { id: membershipId }, include: { organisation: { select: ORG_SELECT }, volunteer: { select: { id: true, userId: true, cnicLast4: true, approvalStatus: true, adminCheckStatus: true } } } });
     if (!m || m.organisationId !== organisationId) throw notFound('Rider application');
     if (!rule.from.includes(m.status)) throw conflict(`Cannot ${action.toLowerCase()} a rider whose membership is ${m.status.toLowerCase()}`);
-    if (rule.to === 'APPROVED' && !orgCanAct(m.organisation)) throw forbidden('Your organisation must be verified (with a valid food licence) before it can approve riders');
+    if (rule.to === 'APPROVED' && !orgCanAct(m.organisation)) throw forbidden('Your organisation must be verified before it can approve riders');
     if (action === 'APPROVE') {
+      if (m.volunteer.adminCheckStatus !== 'VERIFIED') throw conflict('This rider has not passed the admin check yet');
       if (cnicChecked !== true) throw badRequest("Check the rider's original CNIC first, then confirm with cnicChecked: true");
+      if (termsAccepted !== true) throw badRequest(`Accept responsibility for this rider first (termsAccepted: true): ${NGO_RIDER_TERMS}`);
       if (!m.volunteer.cnicLast4) throw conflict('This rider has not given a CNIC yet');
     }
     if ((action === 'REJECT' || action === 'SUSPEND' || action === 'REMOVE') && !reason) throw badRequest('Give the rider a reason');
@@ -197,10 +253,11 @@ export async function decide(user, membershipId, { action, reason, cnicChecked }
       data: {
         status: rule.to,
         decisionReason: reason ?? null,
+        reasonCode: reasonCode ?? null,
         decidedById: user.id,
         decidedAt: now,
         cooldownUntil,
-        ...(action === 'APPROVE' ? { cnicCheckedAt: now } : {}),
+        ...(action === 'APPROVE' ? { cnicCheckedAt: now, termsAcceptedAt: now } : {}),
       },
       include: { organisation: { select: ORG_SELECT } },
     });
@@ -296,6 +353,172 @@ export async function riderRecord(user, volunteerId) {
     maxServings: profile.maxServings,
     onDuty: profile.onDuty,
     accountStatus: profile.approvalStatus,
-    organisations: profile.memberships.filter((m) => m.status === 'APPROVED' || m.status === 'SUSPENDED').map((m) => ({ id: m.organisation.id, name: m.organisation.name, type: m.organisation.type, status: m.status })),
+    adminCheck: profile.adminCheckStatus,
+    organisations: profile.memberships
+      .filter((m) => (m.status === 'APPROVED' || m.status === 'SUSPENDED') && m.organisation.type === RIDER_ORG_TYPE)
+      .map((m) => ({ id: m.organisation.id, name: m.organisation.name, type: m.organisation.type, status: m.status })),
+    cancellations: await cancellationSummary(prisma, profile.id),
+    // Handovers where less food arrived than was picked up, with the reasons given (item 61)
+    shortfalls: await prisma.handoverRecord.findMany({
+      where: { type: 'DELIVERY', flaggedAt: { not: null }, task: { volunteerId: profile.id } },
+      select: { taskId: true, quantity: true, giverQuantity: true, receiverQuantity: true, giverReason: true, receiverReason: true, flaggedAt: true },
+      orderBy: { flaggedAt: 'desc' },
+      take: 20,
+    }),
   };
+}
+
+// ---------------------------------------------------------------- rider status (item 29, "My NGOs" item 36)
+
+/** Where the rider stands: admin check, NGO applications, what is missing, warnings. */
+export async function riderStatus(user) {
+  const profile = profileOf(user);
+  const fresh = await prisma.volunteerProfile.findUnique({
+    where: { id: profile.id },
+    include: { vehicles: { orderBy: { createdAt: 'asc' } }, memberships: { include: { organisation: { select: ORG_SELECT } }, orderBy: { appliedAt: 'desc' } } },
+  });
+  const ngoRows = fresh.memberships.filter((m) => m.organisation.type === RIDER_ORG_TYPE);
+  const max = await getNumber('RIDER_MAX_ORGANISATIONS');
+  const used = ngoRows.filter((m) => SLOT_STATUSES.includes(m.status)).length;
+  const { latest } = await documentsOf({ volunteerId: profile.id });
+  const missing = [];
+  if (!fresh.drivingLicenceNumber) missing.push('DRIVING_LICENCE_NUMBER');
+  for (const kind of ['RIDER_CNIC', 'RIDER_FACE', 'DRIVING_LICENCE', 'VEHICLE_DOCUMENT']) if (!latest[kind]) missing.push(kind);
+  const limit = await getNumber('VOLUNTEER_NO_SHOW_LIMIT');
+  const approvedNgos = ngoRows.filter((m) => m.status === 'APPROVED');
+  const next =
+    fresh.approvalStatus === 'REJECTED' ? 'Your account is blocked. Contact an administrator.'
+      : fresh.adminCheckStatus !== 'VERIFIED' ? (missing.length ? 'Upload the missing documents; an administrator then checks you (usually within 24 hours).' : 'Wait for the administrator to check your details (usually within 24 hours).')
+        : approvedNgos.length === 0 ? (used ? 'Wait for an NGO to approve you, or apply to another NGO.' : 'Apply to up to 3 NGOs. One approval is enough to start.')
+          : fresh.onDuty ? 'You are on duty: claim tasks of your NGOs.' : 'Switch on duty to see and claim tasks.';
+  return {
+    adminCheck: { status: fresh.adminCheckStatus, checkedAt: fresh.adminCheckedAt, reason: fresh.adminRejectionNote },
+    accountStatus: fresh.approvalStatus,
+    canWork: fresh.approvalStatus === 'VERIFIED',
+    onDuty: fresh.onDuty,
+    ngos: ngoRows.map((m) => ({ ...membershipView(m), termsAcceptedAt: m.termsAcceptedAt })),
+    approvedNgos: approvedNgos.map((m) => ({ id: m.organisation.id, name: m.organisation.name, area: m.organisation.area })),
+    places: { used, max, left: Math.max(0, max - used) },
+    canApply: fresh.adminCheckStatus === 'VERIFIED' && fresh.approvalStatus !== 'REJECTED' && used < max,
+    missingDocuments: missing,
+    vehicles: fresh.vehicles,
+    warnings: { noShows: fresh.noShowCount, level: warningLevel(fresh.noShowCount, limit), cancellations: await cancellationSummary(prisma, profile.id) },
+    nextStep: next,
+  };
+}
+
+// ---------------------------------------------------------------- vehicles (item 32)
+
+async function ownVehicle(user, id) {
+  const v = await prisma.riderVehicle.findUnique({ where: { id } });
+  if (!v || v.volunteerId !== profileOf(user).id) throw notFound('Vehicle');
+  return v;
+}
+
+export async function myVehicles(user) {
+  return prisma.riderVehicle.findMany({ where: { volunteerId: profileOf(user).id }, include: { documents: { select: { id: true, fileName: true, createdAt: true } } }, orderBy: { createdAt: 'asc' } });
+}
+
+/** Add a vehicle (motorbike, car or pickup). The first one becomes the active vehicle. */
+export async function addVehicle(user, { type, registrationNumber, maxServings }) {
+  const profile = profileOf(user);
+  if (!VEHICLES.includes(type)) throw badRequest('Choose motorbike, car or pickup');
+  const count = await prisma.riderVehicle.count({ where: { volunteerId: profile.id } });
+  if (count >= 5) throw conflict('You can register at most 5 vehicles');
+  return prisma.$transaction(async (tx) => {
+    const active = count === 0 || !(await tx.riderVehicle.count({ where: { volunteerId: profile.id, isActive: true } }));
+    const v = await tx.riderVehicle.create({ data: { volunteerId: profile.id, type, registrationNumber: registrationNumber ?? null, maxServings: maxServings ?? DEFAULT_CAPACITY[type], isActive: active } });
+    if (active) await tx.volunteerProfile.update({ where: { id: profile.id }, data: { vehicleType: v.type, maxServings: v.maxServings } });
+    return v;
+  }, TX_OPTIONS);
+}
+
+/** Ride with another of your vehicles from now on (capacity follows it). */
+export async function activateVehicle(user, id) {
+  const profile = profileOf(user);
+  const v = await ownVehicle(user, id);
+  const busy = await prisma.rescueTask.count({ where: { volunteerId: profile.id, status: { in: ['CLAIMED', 'PICKED_UP', 'LOCKED'] } } });
+  if (busy) throw conflict('Finish or give back your current tasks before changing vehicle');
+  return prisma.$transaction(async (tx) => {
+    await tx.riderVehicle.updateMany({ where: { volunteerId: profile.id, isActive: true }, data: { isActive: false } });
+    const active = await tx.riderVehicle.update({ where: { id: v.id }, data: { isActive: true } });
+    await tx.volunteerProfile.update({ where: { id: profile.id }, data: { vehicleType: active.type, maxServings: active.maxServings } });
+    return active;
+  }, TX_OPTIONS);
+}
+
+export async function removeVehicle(user, id) {
+  const v = await ownVehicle(user, id);
+  if (v.isActive) throw conflict('This is your active vehicle. Switch to another vehicle first.');
+  await prisma.riderVehicle.delete({ where: { id: v.id } });
+  return { removed: v.id };
+}
+
+// ---------------------------------------------------------------- live location (item 50)
+
+/**
+ * The rider's phone sends its position (browser geolocation) every minute or so while on
+ * duty. It is shown to the restaurant and NGO only during the rider's active task.
+ */
+export async function updateLocation(user, { latitude, longitude }) {
+  const profile = profileOf(user);
+  await prisma.volunteerProfile.update({ where: { id: profile.id }, data: { liveLatitude: latitude, liveLongitude: longitude, liveLocationAt: new Date() } });
+  return { latitude, longitude, at: new Date() };
+}
+
+// ---------------------------------------------------------------- pay per ride (items 25 and 9 of the notes)
+
+const PAY_SELECT = {
+  id: true, status: true, fareRs: true, rideDistanceKm: true, farePaidAt: true, updatedAt: true,
+  volunteer: { select: { id: true, user: { select: { name: true, phone: true } } } },
+  allocation: { select: { quantity: true, lostQuantity: true, listing: { select: { description: true, area: true, organisation: { select: { name: true } } } }, request: { select: { ngoId: true, ngo: { select: { name: true } } } } } },
+};
+const payRow = (t) => ({
+  taskId: t.id,
+  rider: t.volunteer ? { volunteerId: t.volunteer.id, name: t.volunteer.user.name, phone: t.volunteer.user.phone } : null,
+  from: t.allocation.listing.organisation?.name, area: t.allocation.listing.area, food: t.allocation.listing.description,
+  ngo: t.allocation.request.ngo.name,
+  servings: t.allocation.quantity - t.allocation.lostQuantity,
+  distanceKm: t.rideDistanceKm, fareRs: t.fareRs, paid: !!t.farePaidAt, paidAt: t.farePaidAt, deliveredAt: t.updatedAt,
+});
+
+/** The rider's completed rides and what each NGO owes them. */
+export async function myEarnings(user) {
+  const profile = profileOf(user);
+  const tasks = await prisma.rescueTask.findMany({ where: { volunteerId: profile.id, status: 'DELIVERED', fareRs: { not: null } }, select: PAY_SELECT, orderBy: { updatedAt: 'desc' }, take: 200 });
+  const rows = tasks.map(payRow);
+  return {
+    fareTable: fareTable(),
+    totalRs: rows.reduce((s, r) => s + r.fareRs, 0),
+    unpaidRs: rows.filter((r) => !r.paid).reduce((s, r) => s + r.fareRs, 0),
+    rides: rows,
+  };
+}
+
+/** What the NGO owes its riders (paid = true / false / all). */
+export async function ngoPayouts(user, { paid } = {}) {
+  const ngoId = ngoOf(user);
+  const where = { status: 'DELIVERED', collectorType: 'VOLUNTEER', fareRs: { not: null }, allocation: { request: { ngoId } } };
+  if (paid === 'true') where.farePaidAt = { not: null };
+  if (paid === 'false') where.farePaidAt = null;
+  const tasks = await prisma.rescueTask.findMany({ where, select: PAY_SELECT, orderBy: { updatedAt: 'desc' }, take: 500 });
+  const rows = tasks.map(payRow);
+  return { fareTable: fareTable(), unpaidRs: rows.filter((r) => !r.paid).reduce((s, r) => s + r.fareRs, 0), rides: rows };
+}
+
+/** The NGO records that it paid these rides (outside the app). */
+export async function markPaid(user, taskIds) {
+  const ngoId = ngoOf(user);
+  const tasks = await prisma.rescueTask.findMany({ where: { id: { in: taskIds } }, select: { id: true, status: true, fareRs: true, farePaidAt: true, volunteer: { select: { userId: true } }, allocation: { select: { request: { select: { ngoId: true } } } } } });
+  if (tasks.length !== taskIds.length || tasks.some((t) => t.allocation.request.ngoId !== ngoId)) throw notFound('Ride');
+  if (tasks.some((t) => t.status !== 'DELIVERED' || t.fareRs === null)) throw conflict('Only completed deliveries are paid');
+  const now = new Date();
+  const toPay = tasks.filter((t) => !t.farePaidAt);
+  await prisma.rescueTask.updateMany({ where: { id: { in: toPay.map((t) => t.id) } }, data: { farePaidAt: now } });
+  const byRider = new Map();
+  for (const t of toPay) byRider.set(t.volunteer?.userId, (byRider.get(t.volunteer?.userId) ?? 0) + t.fareRs);
+  for (const [userId, rs] of byRider) {
+    if (userId) await notifyUsers(prisma, [userId], { type: 'RIDER_PAID', message: `${user.organisation.name} marked Rs ${rs} as paid for ${toPay.filter((t) => t.volunteer?.userId === userId).length} ride(s).`, link: '/rider/record' });
+  }
+  return { paid: toPay.length, totalRs: toPay.reduce((s, t) => s + t.fareRs, 0) };
 }

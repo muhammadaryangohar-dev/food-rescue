@@ -8,11 +8,13 @@ import { useAction } from '../../context/ToastContext.jsx';
 import { useApi, useTitle } from '../../hooks/useApi.js';
 import { NGO_TYPE_LABEL, ORG_TYPE_LABEL, REPORT_TYPE_LABEL, VEHICLE_LABEL } from '../../lib/constants.js';
 import { date, dateOnly, dateTime, num, percent } from '../../lib/format.js';
-import { Async, Button, Checkbox, ConfirmDialog, DataTable, EmptyState, Facts, Field, Figures, FormError, Modal, Notice, PageHeader, Panel, SearchInput, Select, Status, Tabs, Tag, Textarea, Urgency } from '../../components/ui/index.jsx';
+import { Async, Button, Checkbox, ConfirmDialog, DataTable, EmptyState, Facts, Field, Figures, FormError, Input, Modal, Notice, PageHeader, Panel, SearchInput, Select, Status, Tabs, Tag, Textarea, Urgency } from '../../components/ui/index.jsx';
 import ChartPanel, { SERIES } from '../../components/domain/Chart.jsx';
 import JourneyTrail from '../../components/domain/JourneyTrail.jsx';
 import { OfferActions } from '../../components/domain/Offers.jsx';
 import { Board, BoardEmpty, BoardLink, Columns, Shortcuts, Welcome, greeting } from '../../components/ui/dashboard.jsx';
+import { DocumentList, ReasonPicker, reasonBody } from '../../components/domain/Documents.jsx';
+import { CITY_AUTHORITY, DOCUMENT_LABEL } from '../../lib/constants.js';
 
 // ---------------------------------------------------------------- overview
 
@@ -98,26 +100,92 @@ export function AdminOverview() {
 
 // ---------------------------------------------------------------- approvals
 
-function OrgReview({ org, onDecide }) {
+const PROBLEM_LABEL = {
+  LICENCE_MISSING: 'No certificate uploaded',
+  LICENCE_NUMBER_MISSING: 'No licence number yet',
+  EXPIRY_MISSING: 'No expiry date yet',
+  LICENCE_EXPIRED: 'Licence expired',
+  WRONG_AUTHORITY: 'Wrong authority for the city',
+  OWNER_DETAILS_MISSING: 'Owner details missing',
+  LICENCE_NAME_MISMATCH: 'Name on certificate differs',
+};
+
+/** The admin corrects or fills in the licence details after looking at the certificate (item 13). */
+function LicenceEdit({ org, onClose, onDone }) {
+  const [f, setF] = useState({ licenceNumber: org.licenceNumber ?? '', licenceExpiresOn: org.licenceExpiresOn?.slice(0, 10) ?? '', city: org.city ?? 'Islamabad', licenceAuthority: org.licenceAuthority ?? CITY_AUTHORITY[org.city ?? 'Islamabad'] });
+  const [error, setError] = useState(null);
+  const [run, pending] = useAction();
+  const scan = org.licence?.certificate?.scanned;
+  const submit = (e) => {
+    e.preventDefault();
+    const body = Object.fromEntries(Object.entries(f).filter(([, v]) => v));
+    run(() => adminApi.setLicence(org.id, body), { success: 'Licence details saved.', onDone: async () => { onClose(); await onDone(); }, onError: (err) => { setError(err); return true; } });
+  };
+  return (
+    <Modal open onClose={onClose} title={`Licence of ${org.name}`}>
+      <form onSubmit={submit} noValidate className="grid gap-4">
+        <FormError error={error} />
+        {scan && <Notice tone="sand">Read from the certificate: {[scan.licenceAuthority, scan.licenceNumber, scan.licenceExpiresOn && `expires ${scan.licenceExpiresOn}`, scan.businessName].filter(Boolean).join(' · ') || 'nothing could be read'}</Notice>}
+        <Field label="City"><Select value={f.city} onChange={(e) => setF((v) => ({ ...v, city: e.target.value, licenceAuthority: CITY_AUTHORITY[e.target.value] }))} options={Object.keys(CITY_AUTHORITY).map((c) => [c, c])} /></Field>
+        <Field label="Authority"><Select value={f.licenceAuthority} onChange={(e) => setF((v) => ({ ...v, licenceAuthority: e.target.value }))} options={Object.values(CITY_AUTHORITY).map((a) => [a, a])} /></Field>
+        <Field label="Licence number"><Input value={f.licenceNumber} onChange={(e) => setF((v) => ({ ...v, licenceNumber: e.target.value }))} /></Field>
+        <Field label="Expires on"><Input type="date" value={f.licenceExpiresOn} onChange={(e) => setF((v) => ({ ...v, licenceExpiresOn: e.target.value }))} /></Field>
+        <div className="flex justify-end gap-2"><Button variant="quiet" onClick={onClose}>Go back</Button><Button type="submit" loading={!!pending}>Save</Button></div>
+      </form>
+    </Modal>
+  );
+}
+
+/** Rider details for the admin check (item 8: popup). */
+function RiderDetails({ id, onClose }) {
+  const query = useApi(() => adminApi.volunteer(id), [id]);
+  return (
+    <Modal open onClose={onClose} title="Rider details" wide>
+      <Async query={query}>
+        {(v) => (
+          <div className="grid gap-4">
+            <Facts columns={2} items={[
+              ['Name', v.user.name], ['Email', v.user.email], ['Phone', v.user.phone], ['CNIC ends in', v.cnicLast4], ['Driving licence', v.drivingLicenceNumber ?? 'not given'],
+              ['Admin check', <Status key="a" value={v.adminCheckStatus} />], ['Account', <Status key="b" value={v.approvalStatus} />], ['No-shows', v.noShowCount],
+              ['Vehicles', v.vehicles.map((x) => `${VEHICLE_LABEL[x.type]}${x.registrationNumber ? ` ${x.registrationNumber}` : ''}${x.isActive ? ' (in use)' : ''}`).join(', ') || '-'],
+              ['NGOs', v.memberships.filter((m) => m.organisation.type === 'NGO').map((m) => `${m.organisation.name} (${m.status.toLowerCase()})`).join(', ') || 'none yet'],
+              ['Emergency contact', `${v.emergencyContactName ?? '-'}, ${v.emergencyContactPhone ?? '-'}`],
+            ]} />
+            {v.missing?.length > 0 && <Notice tone="warn">Missing: {v.missing.map((m) => DOCUMENT_LABEL[m] ?? m.replaceAll('_', ' ').toLowerCase()).join(', ')}</Notice>}
+            <DocumentList documents={v.documents} empty="No documents uploaded." />
+          </div>
+        )}
+      </Async>
+    </Modal>
+  );
+}
+
+function OrgReview({ org, onDecide, onEditLicence, onBlock }) {
   const donor = org.type !== 'NGO';
   return (
     <Panel>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 className="text-xl font-bold">{org.name}</h3>
-          <div className="mt-1.5 flex flex-wrap gap-2"><Tag icon={false}>{ORG_TYPE_LABEL[org.type]}</Tag><Status value={org.verificationStatus} label={org.verificationStatus === 'REJECTED' ? 'Not approved' : undefined} />{org.licenceExpired && <Tag tone="bad">Licence expired</Tag>}</div>
+          <div className="mt-1.5 flex flex-wrap gap-2"><Tag icon={false}>{ORG_TYPE_LABEL[org.type]}</Tag><Status value={org.verificationStatus} label={org.verificationStatus === 'REJECTED' ? 'Not approved' : undefined} />{org.blockedAt && <Tag tone="bad">Blocked</Tag>}{(org.licence?.problems ?? []).map((p) => <Tag key={p} tone={p === 'LICENCE_EXPIRED' || p === 'WRONG_AUTHORITY' ? 'bad' : 'warn'}>{PROBLEM_LABEL[p] ?? p}</Tag>)}</div>
         </div>
         <div className="flex flex-wrap gap-2">
           {org.verificationStatus !== 'VERIFIED' && <Button size="sm" disabled={org.licenceExpired} onClick={() => onDecide(org, 'VERIFIED')}>Approve</Button>}
           {org.verificationStatus !== 'REJECTED' && <Button variant="danger" size="sm" onClick={() => onDecide(org, 'REJECTED')}>{org.verificationStatus === 'VERIFIED' ? 'Revoke' : 'Reject'}</Button>}
           {org.verificationStatus !== 'PENDING' && <Button variant="quiet" size="sm" onClick={() => onDecide(org, 'PENDING')}>Send back to pending</Button>}
+          {donor && <Button variant="quiet" size="sm" onClick={() => onEditLicence(org)}>Licence details</Button>}
+          <Button variant={org.blockedAt ? 'quiet' : 'danger'} size="sm" onClick={() => onBlock(org)}>{org.blockedAt ? 'Unblock' : 'Block'}</Button>
         </div>
       </div>
       <Facts columns={3} className="mt-4" items={[
         ['Address', `${org.address}, ${org.area}`],
         ['Registered', date(org.createdAt)],
         ['Accounts', org.users.map((u) => `${u.name} (${u.email}${u.phone ? `, ${u.phone}` : ''})`).join('; ')],
-        donor && ['Food licence', org.licenceNumber],
+        donor && ['City', org.city],
+        donor && ['Owner', org.ownerName ? `${org.ownerName}${org.ownerCnicLast4 ? ` (CNIC ends ${org.ownerCnicLast4})` : ''}` : 'not given'],
+        org.rejectionNote && ['Last rejection', org.rejectionNote],
+        org.blockReason && ['Blocked because', org.blockReason],
+        donor && ['Food licence', org.licenceNumber ?? 'not given yet'],
         donor && ['Issued by', org.licenceAuthority],
         donor && ['Expires', org.licenceExpiresOn ? dateOnly(org.licenceExpiresOn) : 'No expiry recorded'],
         !donor && ['NGO type', NGO_TYPE_LABEL[org.ngoType]],
@@ -127,6 +195,12 @@ function OrgReview({ org, onDecide }) {
         !donor && ['About', org.description],
       ].filter(Boolean)} />
       {org.licenceExpired && <p className="mt-3 text-sm text-danger">An expired licence cannot be approved. The business must add a renewed licence in its profile.</p>}
+      {donor && (
+        <div className="mt-4">
+          <h4 className="mb-1 font-semibold">Documents</h4>
+          <DocumentList documents={org.documents ?? []} empty="No certificate uploaded yet. It is needed before approving." />
+        </div>
+      )}
     </Panel>
   );
 }
@@ -139,15 +213,19 @@ export function Approvals() {
   const query = useApi(() => adminApi.verifications(status), [status], { poll: 60_000 });
   const [decision, setDecision] = useState(null);
   const [reset, setReset] = useState(false);
+  const [reason, setReason] = useState({});
+  const [editing, setEditing] = useState(null);
+  const [blocking, setBlocking] = useState(null);
+  const [details, setDetails] = useState(null);
   const [run, pending] = useAction();
 
-  const ask = (target, next, rider) => { setReset(false); setDecision({ target, next, rider }); };
+  const ask = (target, next, rider) => { setReset(false); setReason({}); setDecision({ target, next, rider }); };
   const name = decision && (decision.rider ? decision.target.user.name : decision.target.name);
-  const verb = decision && (decision.next === 'VERIFIED' ? 'Approve' : decision.next === 'PENDING' ? 'Set to pending' : decision.rider ? 'Block' : 'Reject');
+  const verb = decision && (decision.next === 'VERIFIED' ? (decision.rider ? 'Pass the check' : 'Approve') : decision.next === 'PENDING' ? 'Set to pending' : decision.rider ? 'Block' : 'Reject');
 
   return (
     <>
-      <PageHeader title="Approvals" description="Approve organisations after checking their details. Food Riders are normally approved by the organisations they ride for; you can also approve or block one." />
+      <PageHeader title="Approvals" description="Newest first. Approve businesses after checking their food authority certificate. Check new Food Riders (CNIC, name, driving licence, vehicle papers) within 24 hours; NGOs then approve them. Rejecting always needs a reason." />
       <div className="toolbar">
         <Tabs label="Kind" value={kind} onChange={setKind} options={[['organisations', 'Organisations', query.data?.organisations.length], ['riders', 'Food Riders', query.data?.volunteers.length]]} />
         <Tabs label="Status" value={status} onChange={setStatus} options={[['PENDING', 'Pending'], ['VERIFIED', 'Approved'], ['REJECTED', kind === 'riders' ? 'Blocked' : 'Rejected']]} />
@@ -159,12 +237,12 @@ export function Approvals() {
           if (kind === 'organisations') {
             const rows = data.organisations.filter((o) => o.name.toLowerCase().includes(needle));
             if (!rows.length) return <EmptyState icon={BadgeCheck} title="No organisations in this list" />;
-            if (status === 'PENDING') return <div className="grid gap-4">{rows.map((o) => <OrgReview key={o.id} org={o} onDecide={ask} />)}</div>;
+            if (status === 'PENDING') return <div className="grid gap-4">{rows.map((o) => <OrgReview key={o.id} org={o} onDecide={ask} onEditLicence={setEditing} onBlock={setBlocking} />)}</div>;
             return (
               <DataTable key={status} rows={rows} pageSize={15} columns={[
                 { header: 'Organisation', cell: (o) => (<><span className="font-semibold">{o.name}</span><p className="text-sm text-ink-soft">{ORG_TYPE_LABEL[o.type]} · {o.area}</p></>) },
                 { header: 'Licence or type', cell: (o) => (o.type === 'NGO' ? NGO_TYPE_LABEL[o.ngoType] : (<>{o.licenceNumber}{o.licenceExpired && <Tag tone="bad" className="ml-1">Expired</Tag>}<p className="text-sm text-ink-soft">{o.licenceExpiresOn ? `to ${dateOnly(o.licenceExpiresOn)}` : ''}</p></>)) },
-                { header: '', cell: (o) => (<div className="flex flex-wrap gap-2">{status === 'REJECTED' && <Button size="sm" disabled={o.licenceExpired} onClick={() => ask(o, 'VERIFIED')}>Approve</Button>}{status === 'VERIFIED' && <Button variant="danger" size="sm" onClick={() => ask(o, 'REJECTED')}>Revoke</Button>}<Button variant="quiet" size="sm" onClick={() => ask(o, 'PENDING')}>Set pending</Button></div>) },
+                { header: '', cell: (o) => (<div className="flex flex-wrap gap-2">{status === 'REJECTED' && <Button size="sm" disabled={o.licenceExpired} onClick={() => ask(o, 'VERIFIED')}>Approve</Button>}{status === 'VERIFIED' && <Button variant="danger" size="sm" onClick={() => ask(o, 'REJECTED')}>Revoke</Button>}<Button variant="quiet" size="sm" onClick={() => ask(o, 'PENDING')}>Set pending</Button><Button variant={o.blockedAt ? 'quiet' : 'danger'} size="sm" onClick={() => setBlocking(o)}>{o.blockedAt ? 'Unblock' : 'Block'}</Button></div>) },
               ]} />
             );
           }
@@ -174,10 +252,13 @@ export function Approvals() {
               { header: 'Rider', cell: (v) => (<><span className="font-semibold">{v.user.name}</span><p className="text-sm text-ink-soft">{v.user.email}{v.user.phone && ` · ${v.user.phone}`}</p></>) },
               { header: 'Vehicle', cell: (v) => (v.vehicleType ? `${VEHICLE_LABEL[v.vehicleType]} (${v.maxServings ?? '-'})` : '-') },
               { header: 'CNIC ends', cell: (v) => v.cnicLast4 ?? '-' },
+              { header: 'Licence', cell: (v) => v.drivingLicenceNumber ?? <Tag tone="warn">missing</Tag> },
+              { header: 'Documents', cell: (v) => (v.missing?.length ? <Tag tone="warn">{v.missing.length} missing</Tag> : <Tag tone="good">complete</Tag>) },
               { header: 'No-shows', align: 'right', cell: (v) => v.noShowCount },
               { header: '', cell: (v) => (
                 <div className="flex flex-wrap gap-2">
-                  {status !== 'VERIFIED' && <Button size="sm" onClick={() => ask(v, 'VERIFIED', true)}>Approve</Button>}
+                  <Button variant="quiet" size="sm" onClick={() => setDetails(v.id)}>Details</Button>
+                  {status !== 'VERIFIED' && <Button size="sm" disabled={!v.drivingLicenceNumber} onClick={() => ask(v, 'VERIFIED', true)}>Pass the check</Button>}
                   {status !== 'REJECTED' && <Button variant="danger" size="sm" onClick={() => ask(v, 'REJECTED', true)}>Block</Button>}
                   {status === 'REJECTED' && <Button variant="quiet" size="sm" onClick={() => ask(v, 'PENDING', true)}>Unblock to pending</Button>}
                   {status === 'VERIFIED' && v.noShowCount > 0 && <Button variant="quiet" size="sm" onClick={() => { setReset(true); setDecision({ target: v, next: 'VERIFIED', rider: true }); }}>Reset no-shows</Button>}
@@ -189,12 +270,24 @@ export function Approvals() {
       </Async>
       <ConfirmDialog open={!!decision} onClose={() => setDecision(null)} title={decision ? `${verb}: ${name}?` : ''} confirmLabel={verb ?? 'Confirm'} danger={decision?.next === 'REJECTED'} pending={!!pending}
         onConfirm={() => run(
-          () => (decision.rider ? adminApi.setRider(decision.target.id, decision.next, reset) : adminApi.setOrganisation(decision.target.id, decision.next)),
+          () => {
+            const extra = decision.next === 'REJECTED' ? reasonBody(reason) : {};
+            return decision.rider ? adminApi.setRider(decision.target.id, decision.next, { ...extra, ...(reset ? { resetNoShows: true } : {}) }) : adminApi.setOrganisation(decision.target.id, decision.next, extra);
+          },
           { success: 'Saved. They have been notified.', onDone: query.reload },
         )}>
-        {decision?.rider && decision.next === 'REJECTED' && <p>A block works everywhere, even where organisations have approved this rider.</p>}
+        {decision?.rider && decision.next === 'REJECTED' && <p className="mb-3">A block works everywhere, even where NGOs have approved this rider.</p>}
+        {decision?.next === 'REJECTED' && <ReasonPicker list={decision.rider ? 'riderRejection' : 'organisationRejection'} value={reason} onChange={setReason} label="Reason (they will see it)" />}
+        {decision?.rider && decision.next === 'VERIFIED' && <p>The rider can then apply to up to 3 NGOs; they start once one approves them.</p>}
         {decision && !decision.rider && decision.next === 'VERIFIED' && <p>Confirm that you have checked {decision.target.type === 'NGO' ? 'this NGO' : 'the food licence'}.</p>}
         {decision?.rider && decision.next === 'VERIFIED' && <Checkbox className="mt-2" label="Also reset their no-show count to zero" checked={reset} onChange={(e) => setReset(e.target.checked)} />}
+      </ConfirmDialog>
+      {editing && <LicenceEdit org={editing} onClose={() => setEditing(null)} onDone={query.reload} />}
+      {details && <RiderDetails id={details} onClose={() => setDetails(null)} />}
+      <ConfirmDialog open={!!blocking} onClose={() => setBlocking(null)} title={blocking ? `${blocking.blockedAt ? 'Unblock' : 'Block'} ${blocking.name}?` : ''} confirmLabel={blocking?.blockedAt ? 'Unblock' : 'Block'} danger={!blocking?.blockedAt} pending={!!pending}
+        reason={blocking && !blocking.blockedAt ? { label: 'Reason (they will see it)', required: true } : undefined}
+        onConfirm={(text) => run(() => adminApi.setBlocked(blocking.id, !blocking.blockedAt, text || undefined), { success: blocking.blockedAt ? 'Unblocked.' : 'Blocked. They cannot log in or act.', onDone: query.reload })}>
+        {blocking?.blockedAt ? 'They can log in and use FoodRescue again.' : 'A blocked organisation cannot log in, list, request or approve riders until you unblock it.'}
       </ConfirmDialog>
     </>
   );

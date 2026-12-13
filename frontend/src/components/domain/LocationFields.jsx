@@ -50,7 +50,7 @@ export default function LocationFields({ values, set, errors = {}, prefix = '', 
       {showMap && (
         <div className="sm:col-span-2">
           <p className="mb-2 text-sm text-ink-soft">Click the map to mark the exact spot. Without a point, the centre of your area is used.</p>
-          <LeafletMap markers={marker} onPick={(latitude, longitude) => set({ latitude, longitude })} height={260} label="Choose a location" />
+          <LeafletMap markers={marker} onPick={(latitude, longitude) => set({ latitude, longitude })} height={320} label="Choose a location" />
           {hasPoint && (
             <p className="mt-2 text-sm">
               Point: {values.latitude.toFixed(4)}, {values.longitude.toFixed(4)}{' '}

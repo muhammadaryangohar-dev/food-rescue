@@ -49,10 +49,10 @@ describe('only licensed businesses can donate', () => {
     expect(res.body.user.organisation.type).toBe('MARQUEE_CATERER');
   });
 
-  it('a licence number is required, must not be expired and must be unique', async () => {
+  it('the typed licence number is optional (it comes from the certificate scan), but must not be expired and must be unique', async () => {
     const noLicence = business();
     delete noLicence.organisation.licenceNumber;
-    expect((await request(app).post('/api/auth/register').send(noLicence)).status).toBe(400);
+    expect((await request(app).post('/api/auth/register').send(noLicence)).status).toBe(201);
 
     const expired = business();
     expired.organisation.licenceExpiresOn = daysFromNow(-1);
@@ -66,8 +66,21 @@ describe('only licensed businesses can donate', () => {
     expect((await request(app).post('/api/auth/register').send(second)).status).toBe(409);
   });
 
-  it('database CHECK: a donor business row without a licence is refused', async () => {
-    await expect(prisma.organisation.create({ data: { name: 'No licence', type: 'RESTAURANT', address: 'x', area: 'F-7' } })).rejects.toThrow(/chk_donor_org_licence/);
+  it('the licence authority must match the city: Islamabad Food Authority or Punjab Food Authority (Rawalpindi)', async () => {
+    const pindi = business({ donorType: 'RESTAURANT' });
+    pindi.organisation = { ...pindi.organisation, name: 'Pindi Karahi', area: 'Saddar, Rawalpindi', address: 'Bank Road', licenceAuthority: 'Islamabad Food Authority' };
+    const wrong = await request(app).post('/api/auth/register').send(pindi);
+    expect(wrong.status).toBe(400);
+    expect(JSON.stringify(wrong.body.error.details)).toMatch(/Punjab Food Authority/);
+    pindi.organisation.licenceAuthority = 'PFA';
+    const ok = await request(app).post('/api/auth/register').send(pindi);
+    expect(ok.status).toBe(201);
+    expect(ok.body.user.organisation).toMatchObject({ city: 'Rawalpindi', licenceAuthority: 'Punjab Food Authority' });
+  });
+
+  it('database CHECK: a donor business can be saved without a licence, but never approved without one', async () => {
+    await expect(prisma.organisation.create({ data: { name: 'No licence yet', type: 'RESTAURANT', address: 'x', area: 'F-7' } })).resolves.toBeTruthy();
+    await expect(prisma.organisation.create({ data: { name: 'No licence approved', type: 'RESTAURANT', address: 'x', area: 'F-7', verificationStatus: 'VERIFIED' } })).rejects.toThrow(/chk_donor_org_licence/);
   });
 
   it('the admin cannot approve an expired licence, but can approve a valid one', async () => {
@@ -83,8 +96,28 @@ describe('only licensed businesses can donate', () => {
     expect(refused.status).toBe(400);
     expect(refused.body.error.message).toMatch(/expired/);
 
+    // Approval needs the food authority certificate
+    const noCert = await request(app).patch(`/api/admin/organisations/${valid.id}/verification`).set(auth(admin)).send({ status: 'VERIFIED' });
+    expect(noCert.status).toBe(400);
+    expect(noCert.body.error.message).toMatch(/certificate/);
+    const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const up = await request(app).post('/api/documents').set(auth(await login('galaxy-food@foodrescue.test'))).send({ kind: 'FOOD_CERTIFICATE', mimeType: 'image/png', fileName: 'ifa.png', dataBase64: PNG });
+    expect(up.status).toBe(201);
     const ok = await request(app).patch(`/api/admin/organisations/${valid.id}/verification`).set(auth(admin)).send({ status: 'VERIFIED' });
     expect(ok.status).toBe(200);
+  });
+
+  it('rejecting needs a reason code; a final reason also blocks the organisation', async () => {
+    const admin = await login('admin@foodrescue.test');
+    const pending = await prisma.organisation.findFirst({ where: { name: 'Jinnah Convention Centre' } });
+    const noReason = await request(app).patch(`/api/admin/organisations/${pending.id}/verification`).set(auth(admin)).send({ status: 'REJECTED' });
+    expect(noReason.status).toBe(400);
+    const res = await request(app).patch(`/api/admin/organisations/${pending.id}/verification`).set(auth(admin)).send({ status: 'REJECTED', reasonCode: 'DUPLICATE_ACCOUNT' });
+    expect(res.status).toBe(200);
+    expect(res.body.organisation).toMatchObject({ rejectionCode: 'DUPLICATE_ACCOUNT' });
+    expect(res.body.organisation.blockedAt).toBeTruthy();
+    const reasons = await request(app).get('/api/admin/reasons').set(auth(admin));
+    expect(reasons.body.organisationRejection.find((r) => r.code === 'LICENCE_EXPIRED')).toBeTruthy();
   });
 
   it('when a verified donor licence expires, it can no longer list food or receive allocations', async () => {
@@ -168,8 +201,12 @@ describe('a listing always belongs to the donor business', () => {
   it('event leftovers keep the marquee as the owner, plus the event', async () => {
     const caterer = await user('caterer@foodrescue.test');
     const event = await prisma.event.create({ data: { organisationId: caterer.organisationId, name: 'Mehndi', date: new Date(), venue: 'Hall B', expectedGuests: 300, status: 'COMPLETED' } });
+    const qorma = await prisma.foodCategory.findUnique({ where: { name: 'Qorma and salan' } });
+    // Marquees list from the event categories, not the restaurant ones
+    await expect(createListing(caterer, { eventId: event.id, categoryId: 1, description: 'x', confirmedQuantity: 10, preparedAt: new Date(Date.now() - 30 * 60_000), safeUntil: inHours(4), collectionDeadline: inHours(3), safetyConfirmed: true })).rejects.toMatchObject({ status: 400 });
+    await expect(createListing(await user('restaurant@foodrescue.test'), { categoryId: qorma.id, description: 'x', confirmedQuantity: 10, preparedAt: new Date(Date.now() - 30 * 60_000), safeUntil: inHours(4), collectionDeadline: inHours(3), safetyConfirmed: true })).rejects.toMatchObject({ status: 400 });
     const listing = await createListing(caterer, {
-      eventId: event.id, categoryId: 1, description: 'Mehndi leftovers', confirmedQuantity: 60,
+      eventId: event.id, categoryId: qorma.id, description: 'Mehndi leftovers', confirmedQuantity: 60,
       preparedAt: new Date(Date.now() - 30 * 60_000), safeUntil: inHours(4), collectionDeadline: inHours(3), safetyConfirmed: true,
     });
     expect(listing.organisationId).toBe(caterer.organisationId);

@@ -21,7 +21,7 @@
 import { prisma } from '../../lib/prisma.js';
 import { withAllocationLock } from '../../lib/lock.js';
 import { recordTransition, ENTITY } from '../../lib/history.js';
-import { notifyUsers, orgUserIds, listingDonorUserIds } from '../../lib/notify.js';
+import { notifyUsers, orgUserIds, listingDonorUserIds, adminUserIds } from '../../lib/notify.js';
 import { getNumber } from '../../lib/config.js';
 import { RELEASABLE, listingQuantity } from '../../lib/quantities.js';
 import { haversineKm } from '../../lib/haversine.js';
@@ -44,6 +44,8 @@ export async function hasOverdueRows(db = prisma, now = new Date()) {
   const t = now.toISOString();
   const soon = new Date(now.getTime() + (await getNumber('NEAR_EXPIRY_HOURS', db)) * 3_600_000).toISOString();
   const appliedBefore = new Date(now.getTime() - (await getNumber('RIDER_APPLICATION_EXPIRY_DAYS', db)) * 86_400_000).toISOString();
+  const checkBefore = new Date(now.getTime() - (await getNumber('RIDER_CHECK_HOURS', db)) * 3_600_000).toISOString();
+  const staleLocation = new Date(now.getTime() - LIVE_LOCATION_KEEP_MS).toISOString();
   const [row] = await db.$queryRaw`
     SELECT (
       EXISTS (SELECT 1 FROM allocations WHERE status = 'PROPOSED' AND response_deadline < ${t}::timestamp)
@@ -54,6 +56,8 @@ export async function hasOverdueRows(db = prisma, now = new Date()) {
       OR EXISTS (SELECT 1 FROM ngo_requests WHERE status = 'OPEN' AND required_by < ${t}::timestamp)
       OR EXISTS (SELECT 1 FROM surplus_listings WHERE status = 'OPEN' AND near_expiry_alerted_at IS NULL AND safe_until < ${soon}::timestamp)
       OR EXISTS (SELECT 1 FROM rider_memberships WHERE status = 'PENDING' AND applied_at < ${appliedBefore}::timestamp)
+      OR EXISTS (SELECT 1 FROM volunteer_profiles v JOIN users u ON u.id = v.user_id WHERE v.admin_check_status = 'PENDING' AND v.admin_reminder_at IS NULL AND u.created_at < ${checkBefore}::timestamp)
+      OR EXISTS (SELECT 1 FROM volunteer_profiles WHERE live_location_at IS NOT NULL AND (on_duty = false OR live_location_at < ${staleLocation}::timestamp))
     ) AS overdue`;
   return row.overdue === true;
 }
@@ -128,7 +132,7 @@ async function alertNearExpiry(tx, now) {
 
 /** The real sweep. Caller MUST hold the allocation lock. Returns a summary. */
 export async function sweepLocked(tx, now = new Date()) {
-  const summary = { expiredOffers: 0, expiredAccepted: 0, releasedClaims: 0, failedDeliveries: 0, expiredListings: 0, expiredRequests: 0, nearExpiryAlerts: 0, expiredRiderApplications: 0 };
+  const summary = { expiredOffers: 0, expiredAccepted: 0, releasedClaims: 0, failedDeliveries: 0, expiredListings: 0, expiredRequests: 0, nearExpiryAlerts: 0, expiredRiderApplications: 0, riderCheckReminders: 0, clearedLocations: 0 };
   // Fast path: one query, and most of the time nothing is overdue
   if (!(await hasOverdueRows(tx, now))) return { ...summary, foodReleased: false, total: 0 };
 
@@ -153,7 +157,12 @@ export async function sweepLocked(tx, now = new Date()) {
     include: { volunteer: true, allocation: { include: { request: true } } },
   });
   for (const t of stuck) {
-    await tx.rescueTask.update({ where: { id: t.id }, data: { status: 'OPEN', volunteerId: null, claimDeadline: null } });
+    // A new-style task also loses its arrival and pickup code (the next rider gets a new one)
+    const codeReset = t.pickupNonce ? { pickupNonce: null, pickupOtpHash: null } : {};
+    await tx.rescueTask.update({
+      where: { id: t.id },
+      data: { status: 'OPEN', volunteerId: null, claimDeadline: null, claimedAt: null, arrivedAtPickupAt: null, pickupCodeExpiresAt: null, tripKey: null, tripKm: null, ...codeReset },
+    });
     await addNoShow(tx, t.volunteerId, `You claimed task #${t.id} but did not pick it up in time`);
     await recordTransition(tx, { entity: ENTITY.TASK, entityId: t.id, from: 'CLAIMED', to: 'OPEN', reason: 'Rider did not pick up in time; claim released', actorUserId: SYSTEM });
     await notifyUsers(tx, [t.volunteer?.userId], { type: 'CLAIM_RELEASED', message: `Your claim on task #${t.id} was released because the food was not picked up in time.`, link: `/volunteer/tasks/${t.id}` });
@@ -217,11 +226,39 @@ export async function sweepLocked(tx, now = new Date()) {
     summary.expiredRiderApplications++;
   }
 
+  // 9. New riders waiting longer than RIDER_CHECK_HOURS for the admin check: remind the admins once
+  const checkBefore = new Date(now.getTime() - (await getNumber('RIDER_CHECK_HOURS', tx)) * 3_600_000);
+  const waiting = await tx.volunteerProfile.findMany({
+    where: { adminCheckStatus: 'PENDING', adminReminderAt: null, user: { createdAt: { lt: checkBefore } } },
+    select: { id: true, user: { select: { name: true, createdAt: true } } },
+  });
+  if (waiting.length) {
+    await tx.volunteerProfile.updateMany({ where: { id: { in: waiting.map((w) => w.id) } }, data: { adminReminderAt: now } });
+    const names = waiting.map((w) => w.user.name).slice(0, 5).join(', ');
+    await notifyUsers(tx, await adminUserIds(tx), {
+      type: 'VERIFICATION_NEEDED',
+      message: `${waiting.length} Food Rider${waiting.length === 1 ? ' has' : 's have'} waited more than ${await getNumber('RIDER_CHECK_HOURS', tx)} hours for the admin check: ${names}${waiting.length > 5 ? ' and others' : ''}.`,
+      link: '/admin/verifications',
+    });
+  }
+  summary.riderCheckReminders = waiting.length;
+
+  // 10. Live locations are kept only while needed: cleared when the rider goes off duty, or
+  // when no new position arrived for a while (the phone sends one every minute on duty)
+  const cleared = await tx.volunteerProfile.updateMany({
+    where: { liveLocationAt: { not: null }, OR: [{ onDuty: false }, { liveLocationAt: { lt: new Date(now.getTime() - LIVE_LOCATION_KEEP_MS) } }] },
+    data: { liveLatitude: null, liveLongitude: null, liveLocationAt: null },
+  });
+  summary.clearedLocations = cleared.count;
+
   // Near-expiry food is also a reason to run matching again: it should go first
   summary.foodReleased = summary.expiredOffers + summary.expiredAccepted + summary.failedDeliveries + summary.nearExpiryAlerts > 0;
   summary.total = Object.entries(summary).filter(([k]) => k !== 'foodReleased').reduce((s, [, v]) => s + v, 0);
   return summary;
 }
+
+/** How long a rider's last live position is kept without a newer one. */
+const LIVE_LOCATION_KEEP_MS = 30 * 60_000;
 
 /** Full sweep with its own lock (admin "run sweep" button, tests). */
 export async function runSweep(now = new Date()) {

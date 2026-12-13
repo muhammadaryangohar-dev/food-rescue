@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Bike, Clock3, Plus, Shuffle, Trash2 } from 'lucide-react';
 import { adminApi, categoryApi, listingApi, requestApi } from '../../api/index.js';
+import { API_URL } from '../../api/client.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useAction } from '../../context/ToastContext.jsx';
 import { useApi, useTitle } from '../../hooks/useApi.js';
@@ -375,6 +376,40 @@ function DemoResult({ title, r }) {
   );
 }
 
+/**
+ * Before a live demo: fetch road distances (and optionally look up addresses) so screens
+ * do not wait for OpenStreetMap; and compare the code key across laptops (item 1).
+ */
+function MapsAndKeys() {
+  const status = useApi(() => adminApi.mapsStatus(), [], { poll: 5_000 });
+  const health = useApi(async () => (await fetch(`${API_URL}/health`)).json(), []);
+  const [geocode, setGeocode] = useState(false);
+  const [run, pending] = useAction();
+  const s = status.data;
+  return (
+    <Panel>
+      <h2 className="text-xl font-bold">Before a live demo</h2>
+      <h3 className="mt-3 font-semibold">1. Same code key on every laptop</h3>
+      <p className="text-ink-soft max-w-[70ch] text-sm">Pickup and delivery codes only work across laptops when every back-end uses the same <code>OTP_SECRET</code>. Compare this fingerprint on each laptop (it is not the key itself):</p>
+      <p className="mt-1 font-mono text-2xl font-semibold tracking-widest">{health.data?.codeKey ?? '...'}</p>
+      <h3 className="mt-5 font-semibold">2. Real road distances</h3>
+      <p className="text-ink-soft max-w-[70ch] text-sm">Fetches the road distance from every restaurant, marquee and open listing to the NGOs that could take its food, from OpenStreetMap (about one request a second, a few minutes). Results are saved, so matching and trips are fast during the demo.</p>
+      <div className="mt-3 flex flex-wrap items-center gap-4">
+        <Checkbox label="Also look up addresses that only have an area centre" checked={geocode} onChange={(e) => setGeocode(e.target.checked)} />
+        <Button loading={!!pending} disabled={s?.running} onClick={() => run(() => adminApi.warmMaps(geocode), { success: 'Started. Progress shows below.', onDone: status.reload })}>Fetch road distances</Button>
+      </div>
+      {s && (
+        <p className="mt-3 text-sm" role="status">
+          {!s.mapsEnabled ? 'Maps are turned off on this server (MAPS_PROVIDER=off or tests): straight-line distances are used.'
+            : s.running ? `Working... ${s.pairs ? `${s.pairs} pairs to check` : 'looking up addresses'}${s.geocoded ? `, ${s.geocoded} addresses found` : ''}.`
+              : s.finishedAt ? `Last run finished ${dateTime(s.finishedAt)}: ${s.routed} new road distances, ${s.geocoded} addresses found${s.error ? `. Stopped early: ${s.error}` : ''}. ${s.cachedRoutes} distances ready.`
+                : `${s.cachedRoutes} road distances ready in memory.`}
+        </p>
+      )}
+    </Panel>
+  );
+}
+
 export function DemoTools() {
   useTitle('Demo tools');
   const [attempts, setAttempts] = useState('10');
@@ -393,6 +428,7 @@ export function DemoTools() {
       <PageHeader title="Demo tools" description="For demonstrations. Both tools write to the database the server is connected to, and the server turns them off in production." />
       {disabled && <Notice tone="warn" className="mb-5" title="Demo tools are turned off on this server">They can be enabled by whoever runs the back-end.</Notice>}
       <div className="grid gap-5">
+        <MapsAndKeys />
         <Panel>
           <h2 className="text-xl font-bold">Live concurrency demo</h2>
           <p className="mt-1 mb-4 max-w-[70ch] text-ink-soft">Creates a demo listing of 50 servings and fires several requests for 10 at the same moment, then cleans up. On a remote database keep the number small; each attempt can take a few seconds.</p>

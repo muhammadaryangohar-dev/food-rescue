@@ -129,11 +129,58 @@ enum ReportStatus {
   DISMISSED
 }
 
+// BICYCLE and RICKSHAW stay in the type only so riders who registered before
+// 2026-12-13 keep a valid row; new sign-ups and edits may choose MOTORBIKE, CAR or PICKUP.
 enum VehicleType {
   BICYCLE
   MOTORBIKE
   RICKSHAW
   CAR
+  PICKUP
+}
+
+// Uploaded files kept in the database (small images / PDFs, max 3 MB each)
+enum DocumentKind {
+  FOOD_CERTIFICATE // restaurant / marquee: Islamabad or Punjab Food Authority certificate
+  OWNER_CNIC // donor business owner's CNIC picture
+  RIDER_CNIC // rider's CNIC picture
+  RIDER_FACE // rider's face photo (NGOs compare it in person)
+  DRIVING_LICENCE // rider's driving licence card
+  VEHICLE_DOCUMENT // registration book of one of the rider's vehicles
+}
+
+// Which donors may list food in a category: restaurants, marquees (events) or both
+enum CategoryScope {
+  ALL
+  RESTAURANT
+  EVENT
+}
+
+// Kind of event held at a marquee / caterer (drives the suggested menu)
+enum EventType {
+  MEHNDI
+  BARAAT
+  WALIMA
+  NIKAH
+  ENGAGEMENT
+  BIRTHDAY
+  AQIQA
+  CORPORATE
+  CONFERENCE
+  EDUCATIONAL
+  GOVERNMENT
+  RELIGIOUS
+  CHARITY
+  OTHER
+}
+
+// Days when restaurants see more (or fewer) customers than usual
+enum ExceptionKind {
+  SPECIAL_DAY // e.g. Father's Day, Eid, 14 August
+  GOOD_WEATHER
+  BAD_WEATHER
+  LOCAL_EVENT // e.g. a match or a concert nearby
+  OTHER
 }
 
 enum MembershipStatus {
@@ -208,6 +255,20 @@ model Organisation {
   showInDirectory    Boolean            @default(false) @map("show_in_directory") // NGO only
   verificationStatus VerificationStatus @default(PENDING) @map("verification_status")
   createdAt          DateTime           @default(now()) @map("created_at")
+  // Donor business: Islamabad (Islamabad Food Authority) or Rawalpindi (Punjab Food Authority)
+  city               String?
+  // Donor business owner (collected at sign-up). Only a keyed CNIC fingerprint + last 4 digits.
+  ownerName          String?            @map("owner_name")
+  ownerCnicHash      String?            @map("owner_cnic_hash")
+  ownerCnicLast4     String?            @map("owner_cnic_last4")
+  // Admin decisions: a reason code (see lib/reasons.js) and a note when rejected
+  rejectionCode      String?            @map("rejection_code")
+  rejectionNote      String?            @map("rejection_note")
+  // Admin block: the organisation cannot act at all until unblocked
+  blockedAt          DateTime?          @map("blocked_at")
+  blockReason        String?            @map("block_reason")
+  // Where the coordinates came from: MAP (pin), GEOCODED (OpenStreetMap), AREA (area centre)
+  locationSource     String?            @map("location_source")
 
   users            User[]
   foodItems        FoodItem[]
@@ -216,15 +277,19 @@ model Organisation {
   requests         NGORequest[]
   riderMemberships RiderMembership[]
   riderRatings     RiderRating[]
+  documents        Document[]
+  cancellations    RiderCancellation[]
+  exceptions       DemandException[]
 
   @@unique([licenceAuthority, licenceNumber])
   @@index([type, verificationStatus])
   @@map("organisations")
 }
 
-// A "Food Rider" (role VOLUNTEER in the code). Riders apply to up to 3 organisations,
-// which check their CNIC and approve them; approvalStatus becomes VERIFIED with the first
-// approval. REJECTED here is an ADMIN block that works everywhere.
+// A "Food Rider" (role VOLUNTEER in the code). Since 2026-12-13: the admin checks the
+// rider first (CNIC, name, driving licence, vehicle documents: adminCheckStatus), then the
+// rider applies to up to 3 NGOs. approvalStatus is VERIFIED when the admin check passed
+// AND at least one NGO approved. REJECTED here is an ADMIN block that works everywhere.
 model VolunteerProfile {
   id                    Int                @id @default(autoincrement())
   userId                Int                @unique @map("user_id")
@@ -244,16 +309,95 @@ model VolunteerProfile {
   availableFromHour     Int?               @map("available_from_hour") // Pakistan time, 0-23; null = any time
   availableToHour       Int?               @map("available_to_hour")
   workRadiusKm          Float              @default(10) @map("work_radius_km")
+  // Admin's first check (before the rider can apply to NGOs)
+  adminCheckStatus      VerificationStatus @default(PENDING) @map("admin_check_status")
+  adminCheckedAt        DateTime?          @map("admin_checked_at")
+  adminRejectionCode    String?            @map("admin_rejection_code")
+  adminRejectionNote    String?            @map("admin_rejection_note")
+  drivingLicenceNumber  String?            @map("driving_licence_number")
+  // Live location from the rider's phone (browser geolocation), shown only during a task
+  liveLatitude          Float?             @map("live_latitude")
+  liveLongitude         Float?             @map("live_longitude")
+  liveLocationAt        DateTime?          @map("live_location_at")
+  // Set when admins were reminded that this rider has waited too long for the check
+  adminReminderAt       DateTime?          @map("admin_reminder_at")
 
-  user        User              @relation(fields: [userId], references: [id], onDelete: Cascade)
-  tasks       RescueTask[]
-  memberships RiderMembership[]
-  ratings     RiderRating[]
+  user          User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tasks         RescueTask[]
+  memberships   RiderMembership[]
+  ratings       RiderRating[]
+  vehicles      RiderVehicle[]
+  documents     Document[]
+  cancellations RiderCancellation[]
 
   @@map("volunteer_profiles")
 }
 
-// A rider's application to / membership of an organisation (NGO, restaurant or marquee).
+// A rider can have several vehicles; the active one sets vehicleType / maxServings on the profile.
+model RiderVehicle {
+  id                 Int         @id @default(autoincrement())
+  volunteerId        Int         @map("volunteer_id")
+  type               VehicleType
+  registrationNumber String?     @map("registration_number")
+  maxServings        Int         @map("max_servings")
+  isActive           Boolean     @default(false) @map("is_active")
+  createdAt          DateTime    @default(now()) @map("created_at")
+
+  volunteer VolunteerProfile @relation(fields: [volunteerId], references: [id], onDelete: Cascade)
+  documents Document[]
+
+  @@index([volunteerId])
+  @@map("rider_vehicles")
+}
+
+// Uploaded files (certificate scans, CNIC and face pictures, licences, vehicle papers).
+// Exactly one owner: an organisation or a rider (CHECK chk_document_owner).
+model Document {
+  id             Int          @id @default(autoincrement())
+  kind           DocumentKind
+  organisationId Int?         @map("organisation_id")
+  volunteerId    Int?         @map("volunteer_id")
+  vehicleId      Int?         @map("vehicle_id")
+  fileName       String       @map("file_name")
+  mimeType       String       @map("mime_type")
+  sizeBytes      Int          @map("size_bytes")
+  data           Bytes
+  // Certificate scan: PENDING -> DONE / FAILED, or SKIPPED (PDF, or OCR not installed)
+  ocrStatus      String?      @map("ocr_status")
+  ocrText        String?      @map("ocr_text")
+  ocrFields      Json?        @map("ocr_fields")
+  uploadedById   Int          @map("uploaded_by_id")
+  createdAt      DateTime     @default(now()) @map("created_at")
+
+  organisation Organisation?     @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+  volunteer    VolunteerProfile? @relation(fields: [volunteerId], references: [id], onDelete: Cascade)
+  vehicle      RiderVehicle?     @relation(fields: [vehicleId], references: [id], onDelete: SetNull)
+
+  @@index([organisationId, kind])
+  @@index([volunteerId, kind])
+  @@map("documents")
+}
+
+// Every time a rider gives back a task after claiming it. Late ones count towards a
+// warning and then a block by that NGO (see lib/cancellations.js).
+model RiderCancellation {
+  id          Int      @id @default(autoincrement())
+  volunteerId Int      @map("volunteer_id")
+  taskId      Int      @map("task_id")
+  ngoId       Int      @map("ngo_id")
+  reason      String
+  late        Boolean
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  volunteer VolunteerProfile @relation(fields: [volunteerId], references: [id], onDelete: Cascade)
+  ngo       Organisation     @relation(fields: [ngoId], references: [id], onDelete: Cascade)
+
+  @@index([volunteerId, createdAt])
+  @@map("rider_cancellations")
+}
+
+// A rider's application to / membership of an NGO (before 2026-12-13 also restaurants and
+// marquees; those older memberships are kept as history but no longer count).
 model RiderMembership {
   id             Int              @id @default(autoincrement())
   volunteerId    Int              @map("volunteer_id")
@@ -267,6 +411,9 @@ model RiderMembership {
   decidedAt      DateTime?        @map("decided_at")
   cooldownUntil  DateTime?        @map("cooldown_until") // after a rejection or removal: no new application before this
   updatedAt      DateTime         @updatedAt @map("updated_at")
+  // The NGO accepted responsibility for the rider when approving (terms)
+  termsAcceptedAt DateTime?       @map("terms_accepted_at")
+  reasonCode      String?         @map("reason_code")
 
   volunteer    VolunteerProfile @relation(fields: [volunteerId], references: [id], onDelete: Cascade)
   organisation Organisation     @relation(fields: [organisationId], references: [id], onDelete: Cascade)
@@ -304,9 +451,14 @@ model RiderRating {
 // ---------------------------------------------------------------- M2 / M3 food, prevention, events
 
 model FoodCategory {
-  id               Int    @id @default(autoincrement())
-  name             String @unique
-  defaultSafeHours Int    @map("default_safe_hours")
+  id               Int           @id @default(autoincrement())
+  name             String        @unique
+  defaultSafeHours Int           @map("default_safe_hours")
+  // Restaurants and marquees use different categories; NGOs may request any of them
+  scope            CategoryScope @default(ALL)
+  // Categories with the same group match each other (e.g. "Rice and biryani" from a
+  // restaurant and "Biryani and pulao" from a wedding both fill a rice request)
+  matchGroup       String?       @map("match_group")
 
   foodItems FoodItem[]
   listings  SurplusListing[]
@@ -358,6 +510,7 @@ model Event {
   servingsPerGuest Float       @default(1) @map("servings_per_guest")
   status           EventStatus @default(PLANNED)
   createdAt        DateTime    @default(now()) @map("created_at")
+  eventType        EventType?  @map("event_type")
 
   organisation Organisation     @relation(fields: [organisationId], references: [id])
   foodPlans    EventFoodPlan[]
@@ -497,20 +650,40 @@ model Allocation {
 
 // ---------------------------------------------------------------- M7 rescue
 
+// Handover codes (since 2026-12-13): no code exists until the collector presses
+// "I have arrived". At the restaurant a pickup code is made (valid PICKUP_CODE_MINUTES) and
+// shown to the collector, who shows it to the restaurant; at the NGO a delivery code is
+// made (valid DELIVERY_CODE_MINUTES) and shown to the NGO, who reads it to the collector.
+// Tasks created before then have both hashes set from otpNonce and no code expiry.
 model RescueTask {
-  id              Int           @id @default(autoincrement())
-  allocationId    Int           @unique @map("allocation_id")
-  collectorType   CollectorType @map("collector_type")
-  volunteerId     Int?          @map("volunteer_id") // VolunteerProfile id
-  pickupOtpHash   String        @map("pickup_otp_hash")
-  deliveryOtpHash String        @map("delivery_otp_hash")
-  otpNonce        String        @map("otp_nonce")
-  failedAttempts  Int           @default(0) @map("failed_attempts")
-  otpExpiresAt    DateTime      @map("otp_expires_at")
-  claimDeadline   DateTime?     @map("claim_deadline")
-  status          TaskStatus    @default(OPEN)
-  createdAt       DateTime      @default(now()) @map("created_at")
-  updatedAt       DateTime      @updatedAt @map("updated_at")
+  id                    Int           @id @default(autoincrement())
+  allocationId          Int           @unique @map("allocation_id")
+  collectorType         CollectorType @map("collector_type")
+  volunteerId           Int?          @map("volunteer_id") // VolunteerProfile id
+  pickupOtpHash         String?       @map("pickup_otp_hash")
+  deliveryOtpHash       String?       @map("delivery_otp_hash")
+  otpNonce              String        @map("otp_nonce")
+  failedAttempts        Int           @default(0) @map("failed_attempts")
+  otpExpiresAt          DateTime      @map("otp_expires_at") // the food's safe-until: no code works after it
+  claimDeadline         DateTime?     @map("claim_deadline")
+  status                TaskStatus    @default(OPEN)
+  createdAt             DateTime      @default(now()) @map("created_at")
+  updatedAt             DateTime      @updatedAt @map("updated_at")
+  claimedAt             DateTime?     @map("claimed_at")
+  pickupNonce           String?       @map("pickup_nonce")
+  deliveryNonce         String?       @map("delivery_nonce")
+  pickupCodeExpiresAt   DateTime?     @map("pickup_code_expires_at")
+  deliveryCodeExpiresAt DateTime?     @map("delivery_code_expires_at")
+  arrivedAtPickupAt     DateTime?     @map("arrived_at_pickup_at")
+  arrivedAtDropoffAt    DateTime?     @map("arrived_at_dropoff_at")
+  // Rider pay (recorded only; no money moves through the app): set when delivered
+  rideDistanceKm        Float?        @map("ride_distance_km")
+  fareRs                Int?          @map("fare_rs")
+  farePaidAt            DateTime?     @map("fare_paid_at")
+  // Pooled trip: tasks claimed together share a key and the whole route's length; the
+  // trip is paid once by that length, split over its delivered stops
+  tripKey               String?       @map("trip_key")
+  tripKm                Float?        @map("trip_km")
 
   allocation Allocation        @relation(fields: [allocationId], references: [id])
   volunteer  VolunteerProfile? @relation(fields: [volunteerId], references: [id])
@@ -518,16 +691,26 @@ model RescueTask {
   ratings    RiderRating[]
 
   @@index([status, claimDeadline])
+  @@index([tripKey])
   @@map("rescue_tasks")
 }
 
+// Both sides confirm the quantity. PICKUP: giver = restaurant, receiver = collector.
+// DELIVERY: giver = collector, receiver = NGO. `quantity` is the agreed number (the
+// receiver's count when given, otherwise the giver's). A difference, or less than
+// expected, needs a reason from the side that reports it.
 model HandoverRecord {
-  id           Int          @id @default(autoincrement())
-  taskId       Int          @map("task_id")
-  type         HandoverType
-  quantity     Int
-  recordedById Int          @map("recorded_by_id")
-  recordedAt   DateTime     @default(now()) @map("recorded_at")
+  id               Int          @id @default(autoincrement())
+  taskId           Int          @map("task_id")
+  type             HandoverType
+  quantity         Int
+  recordedById     Int          @map("recorded_by_id")
+  recordedAt       DateTime     @default(now()) @map("recorded_at")
+  giverQuantity    Int?         @map("giver_quantity")
+  receiverQuantity Int?         @map("receiver_quantity")
+  giverReason      String?      @map("giver_reason")
+  receiverReason   String?      @map("receiver_reason")
+  flaggedAt        DateTime?    @map("flagged_at") // set when a shortfall was reported to admin and the rider's NGO
 
   task       RescueTask @relation(fields: [taskId], references: [id])
   recordedBy User       @relation(fields: [recordedById], references: [id])
@@ -589,6 +772,44 @@ model Notification {
 
   @@index([userId, isRead])
   @@map("notifications")
+}
+
+// ---------------------------------------------------------------- 2026-12-13 additions
+
+// A day with unusual demand. organisationId null = every restaurant (e.g. Father's Day).
+// The forecast learns each kind's effect from past occurrences (see forecast.js).
+model DemandException {
+  id             Int           @id @default(autoincrement())
+  organisationId Int?          @map("organisation_id")
+  date           DateTime      @db.Date
+  kind           ExceptionKind
+  label          String
+  upliftPercent  Float?        @map("uplift_percent") // optional manual estimate, e.g. 30 = +30%
+  createdById    Int?          @map("created_by_id")
+  createdAt      DateTime      @default(now()) @map("created_at")
+
+  organisation Organisation? @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+
+  @@unique([organisationId, date, kind])
+  @@index([date])
+  @@map("demand_exceptions")
+}
+
+// Road distance and driving time between two points (OpenStreetMap routing), cached so
+// the matching engine never waits for the internet inside the allocation lock.
+// Points are rounded to 4 decimals (~10 m).
+model RouteCache {
+  id          Int      @id @default(autoincrement())
+  fromLat     Float    @map("from_lat")
+  fromLng     Float    @map("from_lng")
+  toLat       Float    @map("to_lat")
+  toLng       Float    @map("to_lng")
+  distanceKm  Float    @map("distance_km")
+  durationMin Float    @map("duration_min")
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@unique([fromLat, fromLng, toLat, toLng])
+  @@map("route_cache")
 }
 
 model SystemConfig {

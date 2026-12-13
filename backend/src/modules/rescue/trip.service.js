@@ -14,19 +14,36 @@
 // A trip is not stored: it is derived from the tasks (grouped by NGO), so there is
 // no extra table and nothing that can get out of step with the tasks.
 // Claiming a trip claims every task in ONE locked transaction: all or nothing.
+import crypto from 'node:crypto';
 import { prisma } from '../../lib/prisma.js';
 import { withAllocationLock } from '../../lib/lock.js';
 import { getNumber } from '../../lib/config.js';
-import { haversineKm, travelMinutes } from '../../lib/haversine.js';
+import { travelMinutes } from '../../lib/haversine.js';
+import { distanceBetween, prepareRoutes } from '../../lib/geo.js';
 import { conflict, notFound } from '../../lib/errors.js';
 import { sweepLocked } from '../allocations/sweep.service.js';
 import { urgency } from '../listings/listing.service.js';
 import { TASK_INCLUDE, taskView, assertCanClaim, assertRiderApproved, claimTaskLocked } from './rescue.service.js';
-import { riderContext, activeTaskCount, onDutyOrgsFor, blockReason, fitsVehicle, capacityError, inReach, isOwnTask } from './eligibility.js';
+import { riderContext, activeTaskCount, blockReason, fitsVehicle, capacityError, inReach, isOwnTask } from './eligibility.js';
 
 const round1 = (n) => (n === null ? null : Math.round(n * 10) / 10);
 const point = (o) => (o.latitude == null || o.longitude == null ? null : { latitude: o.latitude, longitude: o.longitude });
-const km = (a, b) => (a && b ? haversineKm(a.latitude, a.longitude, b.latitude, b.longitude) : null);
+// Road distance when OpenStreetMap already gave it (cached), otherwise the straight line
+const km = (a, b) => (a && b ? distanceBetween(a, b).km : null);
+
+/** Ask OpenStreetMap for the road distances of these trips in the background (next view uses them). */
+function warmRoutes(groups) {
+  const pairs = [];
+  for (const g of groups) {
+    const ngo = point(g[0].allocation.request.ngo);
+    const stops = g.map((t) => point(t.allocation.listing)).filter(Boolean);
+    for (const a of stops) {
+      if (ngo) pairs.push([a, ngo]);
+      for (const b of stops) if (a !== b) pairs.push([a, b]);
+    }
+  }
+  prepareRoutes(pairs).catch(() => {});
+}
 
 /**
  * Order the pickups and work out leg distances. Returns the tasks in visiting order
@@ -74,17 +91,41 @@ export function planRoute(tasks, speedKmh) {
 // Same limit as the claim route (taskIds max 10): a bigger group is split into several trips
 export const MAX_TRIP_STOPS = 10;
 
-function groupByNgo(tasks) {
+/**
+ * Split one NGO's tasks into trips whose pickups are all within `maxSpreadKm` of each other
+ * (road distance when known), so a trip never mixes, say, F-7 and Saddar Rawalpindi.
+ * Most urgent tasks seed the trips; a pickup without a map point joins the first trip.
+ */
+function bySpread(tasks, maxSpreadKm) {
+  if (!Number.isFinite(maxSpreadKm)) return [tasks];
+  const clusters = [];
+  for (const t of tasks) {
+    const p = point(t.allocation.listing);
+    const fits = (c) => !p || c.every((o) => { const q = point(o.allocation.listing); const d = q ? km(p, q) : 0; return d === null || d <= maxSpreadKm; });
+    const home = clusters.find(fits);
+    if (home) home.push(t);
+    else clusters.push([t]);
+  }
+  return clusters;
+}
+
+/**
+ * Group tasks into trips: by NGO (so one trip can be a full meal), then by distance between
+ * the pickups. `byTrip`: a rider's own claimed tasks group by the trip they were claimed in.
+ */
+function groupByNgo(tasks, { maxSpreadKm = Infinity, byTrip = false } = {}) {
   const groups = new Map();
   for (const t of tasks) {
-    const key = t.allocation.request.ngo.id;
+    const key = byTrip && t.tripKey ? `trip:${t.tripKey}` : `ngo:${t.allocation.request.ngo.id}`;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(t);
   }
   const trips = [];
   for (const g of groups.values()) {
     g.sort((a, b) => a.allocation.pickupDeadline - b.allocation.pickupDeadline || a.id - b.id); // most urgent first
-    for (let i = 0; i < g.length; i += MAX_TRIP_STOPS) trips.push(g.slice(i, i + MAX_TRIP_STOPS));
+    for (const cluster of bySpread(g, maxSpreadKm)) {
+      for (let i = 0; i < cluster.length; i += MAX_TRIP_STOPS) trips.push(cluster.slice(i, i + MAX_TRIP_STOPS));
+    }
   }
   return trips;
 }
@@ -135,26 +176,29 @@ function openTripView(tasks, speedKmh) {
 }
 
 /**
- * Pooled trips a rider can claim: 2 or more open tasks going to the same NGO. Same rules
- * as single tasks: no stop from or to an organisation that suspended the rider, no stop
- * still reserved for other riders, the whole trip fits the vehicle, and (unless `all`)
- * at least one stop inside the work radius.
+ * Pooled trips a rider can claim: 2 or more open tasks going to the same NGO, which must be
+ * one of the rider's NGOs (same rules as single tasks). A trip bigger than the rider's
+ * vehicle is shown with `fitsYourVehicle: false` but cannot be claimed. Unless `all`, at
+ * least one stop must be inside the work radius.
  */
 export async function listAvailableTrips(user, { all = false } = {}) {
   assertRiderApproved(user);
   const speed = await getNumber('AVERAGE_SPEED_KMH');
+  const ctx = await riderContext(prisma, user);
+  const ngoIds = [...ctx.orgs.approved];
+  if (ngoIds.length === 0) return [];
   const tasks = await prisma.rescueTask.findMany({
-    where: { status: 'OPEN', collectorType: 'VOLUNTEER', allocation: { status: 'ACCEPTED' } },
+    where: { status: 'OPEN', collectorType: 'VOLUNTEER', allocation: { status: 'ACCEPTED', request: { ngoId: { in: ngoIds } } } },
     include: TASK_INCLUDE,
   });
-  const ctx = await riderContext(prisma, user);
-  const onDuty = await onDutyOrgsFor(prisma, tasks);
-  const now = new Date();
   const servings = (g) => g.reduce((t, x) => t + x.allocation.quantity, 0);
-  return groupByNgo(tasks)
+  const maxSpreadKm = await getNumber('TRIP_MAX_SPREAD_KM');
+  const groups = groupByNgo(tasks, { maxSpreadKm })
     .filter((g) => g.length >= 2)
-    .filter((g) => g.every((t) => !blockReason(ctx, t, onDuty, now)) && fitsVehicle(ctx, servings(g)) && (all || g.some((t) => inReach(ctx, t))))
-    .map((g) => ({ ...openTripView(g, speed), fromYourOrganisation: g.some((t) => isOwnTask(ctx, t)) }))
+    .filter((g) => g.every((t) => !blockReason(ctx, t)) && (all || g.some((t) => inReach(ctx, t))));
+  warmRoutes(groups);
+  return groups
+    .map((g) => ({ ...openTripView(g, speed), fromYourOrganisation: g.some((t) => isOwnTask(ctx, t)), fitsYourVehicle: fitsVehicle(ctx, servings(g)) }))
     .sort((a, b) => Number(b.nearExpiry) - Number(a.nearExpiry) || b.totalServings - a.totalServings);
 }
 
@@ -176,7 +220,7 @@ export async function claimTrip(user, ngoId, taskIds) {
     const ctx = await riderContext(tx, user);
     const total = tasks.reduce((t, x) => t + x.allocation.quantity, 0);
     if (!fitsVehicle(ctx, total)) throw capacityError(ctx, total);
-    const onDutyOrgs = await onDutyOrgsFor(tx, tasks);
+    const now = new Date();
     if (tasks.some((t) => t.allocation.request.ngo.id !== ngoId)) throw conflict('All tasks of a trip must deliver to the same NGO');
     const busy = tasks.filter((t) => t.status !== 'OPEN' || t.collectorType !== 'VOLUNTEER' || t.allocation.status !== 'ACCEPTED');
     if (busy.length) {
@@ -184,14 +228,20 @@ export async function claimTrip(user, ngoId, taskIds) {
     }
     // Later stops get the travel time to reach them added to their claim window
     const route = planRoute(tasks, speed);
+    // The trip is paid once, by the whole route (see confirmDelivery): remember which tasks
+    // belong together and how long the route is
+    const tripKey = crypto.randomUUID();
     for (const [i, leg] of route.legs.entries()) {
       await claimTaskLocked(tx, user, leg.task.id, {
         extraMinutes: Math.round(leg.minutesFromStart ?? 15 * i),
         tripNote: `, stop ${i + 1} of ${route.legs.length} on a pooled trip`,
         ctx,
-        onDutyOrgs,
+        now,
         checkCapacity: false, // checked above for the whole trip
       });
+    }
+    if (tasks.length > 1) {
+      await tx.rescueTask.updateMany({ where: { id: { in: tasks.map((t) => t.id) } }, data: { tripKey, tripKm: route.totalKm } });
     }
   });
   const mine = await listMyTrips(user);
@@ -206,7 +256,7 @@ export async function listMyTrips(user) {
     include: TASK_INCLUDE,
   });
   const trips = [];
-  for (const group of groupByNgo(tasks)) {
+  for (const group of groupByNgo(tasks, { byTrip: true })) {
     const route = planRoute(group, speed);
     const { request } = group[0].allocation;
     trips.push({

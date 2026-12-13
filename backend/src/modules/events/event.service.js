@@ -11,7 +11,8 @@
 import { prisma, TX_OPTIONS } from '../../lib/prisma.js';
 import { recordTransition, ENTITY } from '../../lib/history.js';
 import { badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
-import { createListingTx } from '../listings/listing.service.js';
+import { createListingTx, collectionGap, warmNgoRoutes } from '../listings/listing.service.js';
+import { suggestedMenu, EVENT_TYPES } from './menus.js';
 import { triggerMatching } from '../matching/matching.trigger.js';
 
 const HOUR = 3_600_000;
@@ -67,10 +68,39 @@ export async function getEvent(user, id) {
   return view(await loadOwn(prisma, user, id));
 }
 
-export async function createEvent(user, { plans = [], ...data }) {
+/**
+ * The food items of a suggested menu, created in the marquee's own menu if missing (event
+ * categories). Returns plans [{ foodItemId, plannedServings }].
+ */
+async function menuPlans(tx, organisationId, eventType, expectedGuests) {
+  const dishes = suggestedMenu(eventType, expectedGuests);
+  const categories = await tx.foodCategory.findMany({ where: { name: { in: [...new Set(dishes.map((x) => x.category))] } } });
+  const byName = new Map(categories.map((c) => [c.name, c]));
+  const plans = [];
+  for (const dish of dishes) {
+    const category = byName.get(dish.category);
+    if (!category) throw badRequest(`The event category "${dish.category}" is missing. Run the latest database migration.`);
+    const item = await tx.foodItem.upsert({
+      where: { organisationId_name: { organisationId, name: dish.name } },
+      update: {},
+      create: { organisationId, name: dish.name, categoryId: category.id },
+    });
+    plans.push({ foodItemId: item.id, plannedServings: dish.plannedServings });
+  }
+  return plans;
+}
+
+/** Event types for the dropdown, each with its suggested menu for a given guest count. */
+export function eventTypes(guests = 100) {
+  return EVENT_TYPES.map((t) => ({ ...t, suggestedMenu: suggestedMenu(t.type, guests) }));
+}
+
+export async function createEvent(user, { plans = [], useSuggestedMenu = false, ...data }) {
   requireMarquee(user);
   await checkPlans(prisma, user.organisationId, plans);
   const event = await prisma.$transaction(async (tx) => {
+    // No dishes given: start from the event type's traditional menu, sized for the guests
+    if (useSuggestedMenu && plans.length === 0) plans = await menuPlans(tx, user.organisationId, data.eventType ?? 'OTHER', data.expectedGuests);
     const e = await tx.event.create({ data: { ...data, organisationId: user.organisationId, foodPlans: { create: plans } }, include: EVENT_INCLUDE });
     await recordTransition(tx, { entity: ENTITY.EVENT, entityId: e.id, from: null, to: 'PLANNED', reason: 'Event planned', actorUserId: user.id });
     return view(e);
@@ -78,7 +108,10 @@ export async function createEvent(user, { plans = [], ...data }) {
   return event;
 }
 
-/** Edit a PLANNED event. `plans`, if given, replaces the whole food plan. */
+/**
+ * Edit a PLANNED event. `plans`, if given, replaces the whole food plan. If only the guest
+ * count changes, the planned servings follow it (item 45: plan linked to the quantity).
+ */
 export async function updateEvent(user, id, { plans, ...data }) {
   requireMarquee(user);
   const event = await prisma.$transaction(async (tx) => {
@@ -88,11 +121,28 @@ export async function updateEvent(user, id, { plans, ...data }) {
       await checkPlans(tx, e.organisationId, plans);
       await tx.eventFoodPlan.deleteMany({ where: { eventId: id } });
       await tx.eventFoodPlan.createMany({ data: plans.map((p) => ({ ...p, eventId: id })) });
+    } else if (data.expectedGuests && data.expectedGuests !== e.expectedGuests && e.expectedGuests > 0) {
+      const ratio = data.expectedGuests / e.expectedGuests;
+      for (const p of e.foodPlans) await tx.eventFoodPlan.update({ where: { id: p.id }, data: { plannedServings: Math.max(1, Math.round(p.plannedServings * ratio)) } });
     }
     const updated = await tx.event.update({ where: { id }, data, include: EVENT_INCLUDE });
     return view(updated);
   }, TX_OPTIONS);
   return event;
+}
+
+/** Replace the event's food plan with the suggested menu for its type and guest count. */
+export async function applySuggestedMenu(user, id, { eventType } = {}) {
+  requireMarquee(user);
+  return prisma.$transaction(async (tx) => {
+    const e = await loadOwn(tx, user, id);
+    if (e.status !== 'PLANNED') throw conflict('Only a planned event can be edited');
+    const type = eventType ?? e.eventType ?? 'OTHER';
+    const plans = await menuPlans(tx, e.organisationId, type, e.expectedGuests);
+    await tx.eventFoodPlan.deleteMany({ where: { eventId: id } });
+    await tx.eventFoodPlan.createMany({ data: plans.map((p) => ({ ...p, eventId: id })) });
+    return view(await tx.event.update({ where: { id }, data: { eventType: type }, include: EVENT_INCLUDE }));
+  }, TX_OPTIONS);
 }
 
 /** Mark the event as held (only once its date has passed). */
@@ -120,6 +170,7 @@ export async function confirmLeftovers(user, id, { leftovers, safetyConfirmed })
   requireMarquee(user);
   if (leftovers.length > 0 && safetyConfirmed !== true) throw badRequest('You must confirm the food is safe to eat');
   const now = new Date();
+  await warmNgoRoutes(user.organisation); // road distances for the collection gap, before the transaction
 
   const result = await prisma.$transaction(async (tx) => {
     const e = await loadOwn(tx, user, id);
@@ -140,7 +191,11 @@ export async function confirmLeftovers(user, id, { leftovers, safetyConfirmed })
       const preparedAt = item.preparedAt ?? (e.date < now ? e.date : now);
       const safeUntil = item.safeUntil ?? new Date(preparedAt.getTime() + category.defaultSafeHours * HOUR);
       if (safeUntil <= now) throw badRequest(`${category.name} prepared at the event is no longer safe to donate`);
-      const collectionDeadline = item.collectionDeadline ?? new Date(Math.max(safeUntil.getTime() - HOUR, Math.min(now.getTime() + 15 * MIN, safeUntil.getTime())));
+      // Default Collect by: early enough to reach the nearest NGO before the food stops being
+      // safe (travel + handover buffer, at least 1 hour), but not in the past
+      const gap = await collectionGap(tx, org);
+      const gapMs = Math.max(HOUR, gap.minutes * MIN);
+      const collectionDeadline = item.collectionDeadline ?? new Date(Math.max(safeUntil.getTime() - gapMs, Math.min(now.getTime() + 15 * MIN, safeUntil.getTime())));
       const listing = await createListingTx(
         tx,
         user,

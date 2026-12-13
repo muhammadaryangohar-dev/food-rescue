@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { pkToday } from '../../lib/time.js';
+import { normaliseAuthority, AUTHORITIES, AUTHORITY_FOR_CITY, cityOfArea } from '../../lib/access.js';
+import { VEHICLES } from '../../lib/riders.js';
 
 const email = z.string().trim().toLowerCase().email('Enter a valid email address');
 const password = z
@@ -26,14 +28,38 @@ const organisation = z.object({
   contactEmail: email.optional(),
 });
 
-// Food licence of a donor business (restaurant, marquee, caterer, event venue)
+// Food licence of a donor business (restaurant, marquee, caterer, event venue).
+// Since 2026-12-13 the business uploads its food authority certificate after signing up
+// (POST /api/documents) and the details are read from the scan, so the typed number is
+// optional. The authority must be the one for the business's city.
+const authority = z
+  .string()
+  .trim()
+  .transform((v, ctx) => {
+    const a = normaliseAuthority(v);
+    if (!a) ctx.addIssue({ code: 'custom', message: `Choose ${AUTHORITIES.join(' or ')}` });
+    return a;
+  });
 const licence = {
-  licenceNumber: z.string().trim().min(3, 'Food licence number is required').max(50),
-  licenceAuthority: z.string().trim().min(3).max(100).default('Islamabad Food Authority'),
+  licenceNumber: z.string().trim().min(3, 'Food licence number is too short').max(50).optional(),
+  licenceAuthority: authority.optional(),
   licenceExpiresOn: z.coerce.date().optional(),
 };
+const cnicInput = z.string().trim().regex(/^[0-9]{5}-?[0-9]{7}-?[0-9]$/, 'Enter the 13-digit CNIC, e.g. 12345-1234567-1');
 
-const donorOrganisation = organisation.extend(licence);
+const donorOrganisation = organisation.extend({
+  ...licence,
+  city: z.enum(['Islamabad', 'Rawalpindi'], { errorMap: () => ({ message: 'We serve Islamabad and Rawalpindi only' }) }).optional(),
+  ownerName: z.string().trim().min(2, "Enter the owner's name").max(100).optional(),
+  ownerCnic: cnicInput.optional(),
+});
+
+/** The authority must match the city (Islamabad -> IFA, Rawalpindi -> PFA). */
+export function authorityError(city, licenceAuthority) {
+  if (!licenceAuthority || !city) return null;
+  const expected = AUTHORITY_FOR_CITY[city];
+  return expected && expected !== licenceAuthority ? `${city} businesses need a ${expected} certificate, not ${licenceAuthority}` : null;
+}
 
 export const NGO_TYPES = ['FOOD_KITCHEN', 'ORPHANAGE', 'OLD_AGE_HOME', 'SHELTER', 'OTHER'];
 
@@ -42,8 +68,11 @@ const hour = z.number().int().min(0, 'Hours are 0 to 23').max(23, 'Hours are 0 t
 const riderFields = {
   availability: z.string().trim().max(200).optional(),
   serviceArea: z.string().trim().max(100).optional(),
-  vehicleType: z.enum(['BICYCLE', 'MOTORBIKE', 'RICKSHAW', 'CAR'], { errorMap: () => ({ message: 'Choose bicycle, motorbike, rickshaw or car' }) }),
+  // Bicycles and rickshaws were removed on 2026-12-13; a pickup was added
+  vehicleType: z.enum(VEHICLES, { errorMap: () => ({ message: 'Choose motorbike, car or pickup' }) }),
+  vehicleRegistration: z.string().trim().min(3, 'Enter the registration number').max(20).optional(),
   maxServings: z.number().int().min(1).max(500, 'At most 500 servings').optional(),
+  drivingLicenceNumber: z.string().trim().min(5, 'Enter your driving licence number').max(30).optional(),
   emergencyContactName: z.string().trim().min(2, 'Emergency contact name is required').max(100),
   emergencyContactPhone: phone,
   availableFromHour: hour.optional(),
@@ -60,7 +89,7 @@ const bothHoursOrNone = (v, ctx) => {
 const riderSignup = z
   .object({
     ...riderFields,
-    cnic: z.string().trim().regex(/^[0-9]{5}-?[0-9]{7}-?[0-9]$/, 'Enter the 13-digit CNIC, e.g. 12345-1234567-1'),
+    cnic: cnicInput,
     acceptConduct: z.literal(true, { errorMap: () => ({ message: 'You must accept the Food Rider code of conduct' }) }),
   })
   .superRefine(bothHoursOrNone);
@@ -131,12 +160,21 @@ export const registerSchema = z.discriminatedUnion('role', [
   if (data.role === 'DONOR' && expires && expires < startOfToday()) {
     ctx.addIssue({ code: 'custom', path: ['organisation', 'licenceExpiresOn'], message: 'This food licence has already expired' });
   }
+  if (data.role === 'DONOR') {
+    const city = data.organisation.city ?? cityOfArea(data.organisation.area);
+    const wrong = authorityError(city, data.organisation.licenceAuthority);
+    if (wrong) ctx.addIssue({ code: 'custom', path: ['organisation', 'licenceAuthority'], message: wrong });
+  }
   if (data.role === 'NGO') for (const e of ngoRuleErrors(data.organisation)) ctx.addIssue({ code: 'custom', ...e });
 });
 
+// `portal` (optional): the login page the user used. A restaurant account on the NGO
+// login page is refused with a clear message (change list item 5: separate logins).
+export const PORTALS = ['RESTAURANT', 'MARQUEE_CATERER', 'NGO', 'VOLUNTEER', 'ADMIN'];
 export const loginSchema = z.object({
   email,
   password: z.string().min(1, 'Password is required'),
+  portal: z.enum(PORTALS).optional(),
 });
 
 export const updateMeSchema = z
@@ -145,9 +183,12 @@ export const updateMeSchema = z
     phone: phone.optional().nullable(),
     organisation: organisation
       .extend({
-        licenceNumber: licence.licenceNumber,
-        licenceAuthority: z.string().trim().min(3).max(100),
+        licenceNumber: z.string().trim().min(3).max(50),
+        licenceAuthority: authority,
         licenceExpiresOn: z.coerce.date().nullable(),
+        city: z.enum(['Islamabad', 'Rawalpindi']),
+        ownerName: z.string().trim().min(2).max(100),
+        ownerCnic: cnicInput,
         ngoType: z.enum(NGO_TYPES),
         dailyCapacity: z.number().int().min(1).max(100000),
         beneficiaries: z.number().int().min(1).max(100000),

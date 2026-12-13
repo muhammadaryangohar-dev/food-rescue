@@ -41,8 +41,8 @@ const EventForm = from(events, 'EventForm');
 const EventDetail = from(events, 'EventDetail');
 
 const ngo = () => import('./pages/ngo/NgoPages.jsx');
-const [NgoOverview, Discover, FoodDetail, Requests, NewRequest, RequestDetail, Deliveries] =
-  ['NgoOverview', 'Discover', 'FoodDetail', 'Requests', 'NewRequest', 'RequestDetail', 'Deliveries'].map((n) => from(ngo, n));
+const [NgoOverview, Discover, FoodDetail, Requests, NewRequest, RequestDetail, Deliveries, RiderPayouts, RegisteredRestaurants] =
+  ['NgoOverview', 'Discover', 'FoodDetail', 'Requests', 'NewRequest', 'RequestDetail', 'Deliveries', 'RiderPayouts', 'RegisteredRestaurants'].map((n) => from(ngo, n));
 
 const rider = () => import('./pages/volunteer/RiderPages.jsx');
 const [RiderHome, AvailableTasks, MyTasks, RiderOrganisations, RiderRecord] =
@@ -113,7 +113,6 @@ const donorShared = () => [
   <Route key="o" path="offers" element={lazyPage(<OfferList />)} />,
   <Route key="od" path="offers/:id" element={lazyPage(<OfferDetail />)} />,
   <Route key="h" path="handovers" element={lazyPage(<Handovers />)} />,
-  <Route key="ri" path="riders" element={lazyPage(<OrganisationRiders />)} />,
   <Route key="i" path="impact" element={lazyPage(<Impact />)} />,
 ];
 
@@ -182,6 +181,8 @@ export default function App() {
               <Route key="od" path="offers/:id" element={lazyPage(<OfferDetail />)} />,
               <Route key="d" path="deliveries" element={lazyPage(<Deliveries />)} />,
               <Route key="ri" path="riders" element={lazyPage(<OrganisationRiders />)} />,
+              <Route key="pay" path="payouts" element={lazyPage(<RiderPayouts />)} />,
+              <Route key="rs" path="restaurants" element={lazyPage(<RegisteredRestaurants />)} />,
               <Route key="i" path="impact" element={lazyPage(<Impact />)} />,
               ...common(),
             ],

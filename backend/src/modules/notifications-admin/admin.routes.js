@@ -10,6 +10,8 @@ import { compareWeights } from '../matching/matching.compare.js';
 import { reliabilityReport } from '../tracking/reliability.service.js';
 import { env } from '../../config/env.js';
 import { AppError } from '../../lib/errors.js';
+import { warmMaps, warmStatus } from '../../lib/geo.js';
+import { ORG_REJECTION_REASONS, RIDER_REJECTION_REASONS, reasonOptions } from '../../lib/reasons.js';
 
 const router = Router();
 router.use(authenticate, requireRole('ADMIN'));
@@ -25,17 +27,70 @@ function demoToolsOnly(_req, _res, next) {
   if (!env.demoTools) throw new AppError(404, 'DEMO_TOOLS_DISABLED', 'Demo tools are turned off on this server');
   next();
 }
-const verifyBody = z.object({ status: z.enum(['VERIFIED', 'REJECTED', 'PENDING']) });
+// Rejecting needs a reason code from GET /admin/reasons (OTHER needs a note)
+const verifyBody = z.object({
+  status: z.enum(['VERIFIED', 'REJECTED', 'PENDING']),
+  reasonCode: z.string().trim().regex(/^[A-Z_]+$/, 'Unknown reason code').optional(),
+  note: z.string().trim().min(3, 'Write a short note').max(500).optional(),
+});
 
-// ---- verification (FR2)
+// ---- verification (FR2), newest first
 router.get('/verifications', validate({ query: z.object({ status: z.enum(['PENDING', 'VERIFIED', 'REJECTED']).default('PENDING') }) }), async (req, res) => {
   res.json(await admin.pendingVerifications(req.q.status));
 });
+router.get('/reasons', (_req, res) => {
+  res.json({
+    organisationRejection: reasonOptions(ORG_REJECTION_REASONS),
+    riderRejection: reasonOptions(RIDER_REJECTION_REASONS),
+  });
+});
+router.get('/organisations/:id', validate({ params: idParams }), async (req, res) => {
+  res.json({ organisation: await admin.organisationDetails(req.params.id) });
+});
 router.patch('/organisations/:id/verification', validate({ params: idParams, body: verifyBody }), async (req, res) => {
-  res.json({ organisation: await admin.setOrganisationVerification(req.params.id, req.body.status) });
+  res.json({ organisation: await admin.setOrganisationVerification(req.params.id, req.body) });
+});
+// The admin checks the scanned certificate and corrects or fills in the licence details
+router.patch(
+  '/organisations/:id/licence',
+  validate({
+    params: idParams,
+    body: z
+      .object({
+        licenceNumber: z.string().trim().min(3).max(50),
+        licenceAuthority: z.enum(['Islamabad Food Authority', 'Punjab Food Authority']),
+        licenceExpiresOn: z.coerce.date(),
+        city: z.enum(['Islamabad', 'Rawalpindi']),
+      })
+      .partial()
+      .strict()
+      .refine((d) => Object.keys(d).length > 0, 'Nothing to update'),
+  }),
+  async (req, res) => {
+    res.json({ organisation: await admin.updateOrganisationLicence(req.params.id, req.body) });
+  },
+);
+router.patch(
+  '/organisations/:id/block',
+  validate({ params: idParams, body: z.object({ blocked: z.boolean(), reason: z.string().trim().min(3, 'Give a short reason').max(300).optional() }).strict() }),
+  async (req, res) => {
+    res.json({ organisation: await admin.setOrganisationBlocked(req.user, req.params.id, req.body) });
+  },
+);
+router.get('/volunteers/:id', validate({ params: idParams }), async (req, res) => {
+  res.json({ volunteer: await admin.volunteerDetails(req.params.id) });
 });
 router.patch('/volunteers/:id/verification', validate({ params: idParams, body: verifyBody.extend({ resetNoShows: z.boolean().optional() }) }), async (req, res) => {
-  res.json({ volunteer: await admin.setVolunteerApproval(req.params.id, req.body.status, req.body.resetNoShows) });
+  const { status, ...opts } = req.body;
+  res.json({ volunteer: await admin.setVolunteerApproval(req.params.id, status, opts) });
+});
+
+// ---- real locations: fetch road distances (and look up addresses) before a demo
+router.post('/maps/warm', validate({ body: z.object({ geocode: z.boolean().optional() }).strict() }), (req, res) => {
+  res.status(202).json({ maps: warmMaps(undefined, req.body) });
+});
+router.get('/maps/warm', (_req, res) => {
+  res.json({ maps: warmStatus() });
 });
 
 // ---- users

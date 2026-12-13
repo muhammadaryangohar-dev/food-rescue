@@ -60,4 +60,33 @@ router.get('/summary', validate({ query: z.object({ days: z.coerce.number().int(
   res.json(await service.summary(req.user, req.q));
 });
 
+// Exception days (Father's Day, Eid, good weather...): recorded days with unusual demand
+router.get(
+  '/exceptions',
+  validate({ query: z.object({ from: dateStr.optional(), to: dateStr.optional(), ...orgQuery }) }),
+  async (req, res) => {
+    res.json(await service.listExceptions(req.user, req.q));
+  },
+);
+router.post(
+  '/exceptions',
+  validate({
+    body: z
+      .object({
+        date: dateStr,
+        kind: z.enum(['SPECIAL_DAY', 'GOOD_WEATHER', 'BAD_WEATHER', 'LOCAL_EVENT', 'OTHER']),
+        label: z.string().trim().min(2, 'Name the day, e.g. Father\'s Day').max(80),
+        upliftPercent: z.number().min(-90).max(500).optional(),
+        allRestaurants: z.boolean().optional(),
+      })
+      .strict(),
+  }),
+  async (req, res) => {
+    res.status(201).json({ exception: await service.addException(req.user, req.body) });
+  },
+);
+router.delete('/exceptions/:id', validate({ params: z.object({ id }) }), async (req, res) => {
+  res.json(await service.removeException(req.user, req.params.id));
+});
+
 export default router;

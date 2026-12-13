@@ -29,7 +29,7 @@ The tests delete and recreate data, so they never touch Neon.
 
 1. Create a local database once. In pgAdmin or psql run `CREATE DATABASE foodrescue_test;`
 2. Run `copy .env.test.example .env.test` and put your local postgres password in it.
-3. Run `npm test`. It applies the migrations to the test database, then runs 139 tests:
+3. Run `npm test`. It applies the migrations to the test database, then runs every test file:
 
 | File | What it covers |
 |---|---|
@@ -44,18 +44,20 @@ The tests delete and recreate data, so they never touch Neon.
 | `extras` | live concurrency demo endpoint, "why wasn't I matched?", and the weight comparison saving nothing |
 | `matching` | Member 2: the matching engine's hard rules, scoring, pooling and greedy loop (see `docs/api/member2.md`) |
 | `riders` | Food Riders: sign-up checks (CNIC fingerprint, one account per CNIC), applications to max 3 organisations, organisation approval with CNIC check, cooldown and expiry, on duty, vehicle capacity, active-task limit, 15-minute priority, per-organisation suspension, admin block, late release and warning steps, ratings both ways, records and badges, database CHECK rules |
+| `dec13-extras` | the extras of 2026-12-13: the code-key fingerprint in `/api/health`, the rider's face photo and code status for the restaurant, an admin block freeing claimed tasks, trips split by distance and paid once, the admin reminder for waiting riders, live locations cleared, the map warm-up, the task map route (`/tasks/:id/route`) |
 | `member2-modules` | Member 2: restaurant forecast and prevention, events and leftovers (marquees have no Prevented counter), impact and fairness |
 
 ## Folder map
 
 ```
 prisma/schema.prisma            all 19 tables (proposal section 14) + MatchDecision for the decision log
-prisma/migrations/              *_init (all tables), *_licensed_donors_ngo_directory (households removed, food licences, NGO contacts) and *_food_riders (rider details, memberships, ratings); hand-written CHECKs at the end of each
+prisma/migrations/              *_init (all tables), *_licensed_donors_ngo_directory (households removed, food licences, NGO contacts), *_food_riders (rider details, memberships, ratings) and *_change_list_dec13 (certificates and documents, admin rider check, vehicles, arrival codes, two-sided counts, cancellations, road-distance cache, fares, event types and categories, exception days); hand-written CHECKs at the end of each
 prisma/seed.js                  Islamabad demo seed (logic)
 prisma/seed-data/islamabad.js   the dataset: restaurants, venues, marquees/caterers, NGOs, 25 fictional Food Riders
 src/app.js, src/server.js       Express app and entry point
 src/config/                     env validation, configurable defaults (SystemConfig)
-src/lib/                        lock, derived quantities, OTP, history, notifications, privacy, haversine
+src/lib/                        lock, derived quantities, OTP, history, notifications, privacy, haversine,
+                                geo (OpenStreetMap geocoding + road routes, cached), fares, reasons, cancellations, ocr
 src/middleware/                 auth (JWT, roles, verified), Zod validation, rate limits, error handler
 src/modules/access/             M1  register (licensed donors only), login, profile, password
 src/modules/listings/           M4  listings + categories
@@ -63,7 +65,9 @@ src/modules/matching/           M5  NGO requests (Member 1) + matching engine ho
 src/modules/allocations/        M6  locked allocation transaction, accept/reject/cancel, expiry sweep
 src/modules/location/           M8  area list (manual fallback), public NGO directory for households
 src/modules/rescue/             M7  tasks, claim (rider rules in eligibility.js), OTP pickup/delivery, self-collect, quality rejection, pooled trips
-src/modules/riders/             M1  Food Riders: applications, organisation decisions, duty, records, badges, ratings
+src/modules/riders/             M1  Food Riders: admin check, NGO applications and terms, duty, vehicles, live location, records, badges, ratings, pay
+src/modules/documents/          certificate / CNIC / face / licence / vehicle uploads (stored in the database), certificate scan
+src/modules/location/public.routes.js  public registered-restaurant list, fare table, reason lists
 src/modules/tracking/           M11 reports, timeline (via allocations)
 src/modules/notifications-admin/ M12 notifications, admin controls, config panel, expiry simulation
 scripts/                        demo-reset, concurrency-demo
@@ -82,7 +86,11 @@ The API contract is in [docs/api/README.md](../docs/api/README.md). Diagrams are
 6. **Only licensed businesses donate.** A donor organisation must hold a food licence (database CHECK `chk_donor_org_licence`). `orgCanAct()` in `src/lib/access.js` treats an expired licence like an unverified account, so the business cannot list food and the allocation transaction refuses its listings. Changing the licence sends the business back to the admin. Households do not donate; `GET /api/ngos` shows them nearby NGOs that opted in to the public directory (`showInDirectory`), with only the contact the NGO chose to publish.
 7. **Security hardening:** every token carries a password stamp (an HMAC of the current password hash, `src/middleware/auth.js`), so changing the password logs out every other device without a token table. In production the server refuses to start without a separate `OTP_SECRET` (32+ characters, not equal to `JWT_SECRET`), and the admin demo tools (concurrency demo, simulate expiry) and the `demo:reset` / `demo:concurrency` scripts are off unless `ENABLE_DEMO_TOOLS=true`.
 8. **Privacy:** exact addresses and phone numbers are shown only to involved parties, only while a task is active (`src/lib/privacy.js`).
-9. **Food Riders** (role `VOLUNTEER`, shown as "Food Rider"): riders apply to up to 3 organisations, which check the CNIC and approve them; the first approval makes the account VERIFIED and an admin `REJECTED` blocks it everywhere. Only a keyed HMAC fingerprint of the CNIC is stored (unique, so one person = one account) with its last 4 digits. The same claim rules (`src/modules/rescue/eligibility.js`) apply to single tasks and pooled trips: on duty, vehicle capacity, active-task limit, per-organisation suspension and a 15-minute priority for the donor's / NGO's own riders. No-shows (including late releases) send warning steps; ratings go both ways with fair-rating rules. Records and badges are calculated from history, not stored.
+9. **Food Riders** (role `VOLUNTEER`, shown as "Food Rider"), rules of 2026-12-13: the admin checks a new rider first (CNIC, name, driving licence, vehicle papers); the rider then applies to up to 3 **NGOs**, which check them in person and accept responsibility; the first NGO approval makes the account VERIFIED; an admin `REJECTED` blocks it everywhere. The CNIC number itself is stored only as a keyed fingerprint plus last 4 digits; the CNIC picture and face photo are uploaded documents that only the admin and the rider's NGOs can open. Claim rules (`src/modules/rescue/eligibility.js`) for single tasks and trips: only the rider's own NGOs' tasks, on duty, vehicle capacity, active-task limit, NGO block. Giving a task back needs a reason; late ones lead to a warning and then a block by that NGO (`src/lib/cancellations.js`). The NGO pays per completed ride by distance (`src/lib/fares.js`, recorded only).
+11. **Handover codes on arrival:** codes are made only when the collector presses "I have arrived" (pickup code shown to the collector, 5 min; delivery code shown to the NGO, 10 min), so a code is never sitting around unused. Both sides confirm counts; differences need reasons; shortfalls are flagged.
+12. **Real distances without blocking:** OpenStreetMap results are cached in `route_cache` and fetched only outside the allocation lock (before matching, listing creation and delivery); inside the lock the engine reads the cache and falls back to the straight line. Turned off in tests. Before a demo, `npm run maps:warm` (or the admin Demo tools button) fills the cache.
+13. **Events and categories:** marquees use their own event categories and menus by event type; categories with the same `matchGroup` fill each other's requests.
+14. **Demand prediction:** Member 2's weekday forecast stays the base; exception days, weekday/weekend, season and a bakery rule adjust it (`src/modules/food-prevention/demand.js`).
 10. **Auditability:** every status change writes a `status_history` row, with a null actor when the system made the change. `GET /api/allocations/:id/timeline` shows the full story.
 
 ## Member 2 modules (done)

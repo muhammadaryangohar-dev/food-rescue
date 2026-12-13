@@ -6,20 +6,22 @@ import { ArrowLeft, Bike, CalendarDays, HandHeart, UtensilsCrossed } from 'lucid
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
 import { registerBody } from '../../lib/payloads.js';
-import { NGO_TYPE_LABEL } from '../../lib/constants.js';
+import { CITY_AUTHORITY, NGO_TYPE_LABEL, cityOfArea } from '../../lib/constants.js';
+import { FilePick, uploadPicked } from '../../components/domain/Documents.jsx';
 import { pkDate } from '../../lib/format.js';
-import { Button, Checkbox, Field, FormError, Input, PasswordInput, Select, Textarea } from '../../components/ui/index.jsx';
+import { Button, Checkbox, Field, FormError, Input, Notice, PasswordInput, Select, Textarea } from '../../components/ui/index.jsx';
 import LocationFields from '../../components/domain/LocationFields.jsx';
 import RiderFields, { CONDUCT, isEmail, isPhone, riderErrors } from '../../components/domain/RiderFields.jsx';
 
 const ROLES = [
-  { id: 'RESTAURANT', icon: UtensilsCrossed, title: 'Restaurant or bakery', body: 'Plan daily cooking and donate what is left. Needs a food licence.' },
-  { id: 'MARQUEE_CATERER', icon: CalendarDays, title: 'Marquee or caterer', body: 'Hotels, banquet halls and caterers donating event leftovers. Needs a food licence.' },
+  { id: 'RESTAURANT', icon: UtensilsCrossed, title: 'Restaurant or bakery', body: 'Plan daily cooking and donate what is left. Needs your food authority certificate.' },
+  { id: 'MARQUEE_CATERER', icon: CalendarDays, title: 'Marquee or caterer', body: 'Hotels, banquet halls and caterers donating event leftovers. Needs your food authority certificate.' },
   { id: 'NGO', icon: HandHeart, title: 'NGO', body: 'Request food for the people you serve and receive deliveries.' },
-  { id: 'RIDER', icon: Bike, title: 'Food Rider', body: 'Carry food from donors to NGOs. Needs your CNIC.' },
+  { id: 'RIDER', icon: Bike, title: 'Food Rider', body: 'Carry food from donors to NGOs. Needs your CNIC and driving licence.' },
 ];
 
-const START = { licenceAuthority: 'Islamabad Food Authority', showInDirectory: false, acceptConduct: false, latitude: null, longitude: null };
+const START = { city: 'Islamabad', licenceAuthority: CITY_AUTHORITY.Islamabad, showInDirectory: false, acceptConduct: false, latitude: null, longitude: null };
+const CNIC = /^\d{5}-?\d{7}-?\d$/;
 
 function validate(step, kind, f) {
   const e = {};
@@ -41,6 +43,9 @@ function validate(step, kind, f) {
     const digits = (v) => (v ?? '').replace(/\D/g, '');
     if (digits(f.phone) && digits(f.phone) === digits(f.emergencyContactPhone)) e['volunteer.emergencyContactPhone'] = "The emergency contact must be someone else's phone number";
     if (!f.acceptConduct) e['volunteer.acceptConduct'] = 'You must accept the Food Rider code of conduct';
+    if ((f.drivingLicenceNumber ?? '').trim().length < 5) e['volunteer.drivingLicenceNumber'] = 'Enter your driving licence number';
+    if (!f.cnicFile) e.cnicFile = 'Add a picture of your CNIC';
+    if (!f.faceFile) e.faceFile = 'Add a clear photo of your face';
     return e;
   }
   if ((f.orgName ?? '').trim().length < 2) e['organisation.name'] = 'Organisation name is required';
@@ -59,9 +64,11 @@ function validate(step, kind, f) {
     if (!(radius >= 0.5 && radius <= 200)) e['organisation.serviceRadiusKm'] = 'Between 0.5 and 200 km';
     if (f.showInDirectory && !f.contactPhone && !f.contactEmail) e['organisation.contactPhone'] = 'Add a public contact phone or email to appear in the NGO directory';
   } else {
-    if ((f.licenceNumber ?? '').trim().length < 3) e['organisation.licenceNumber'] = 'Food licence number is required';
-    if ((f.licenceAuthority ?? '').trim().length < 3) e['organisation.licenceAuthority'] = 'Licence authority is required';
+    if (f.licenceAuthority !== CITY_AUTHORITY[f.city]) e['organisation.licenceAuthority'] = `${f.city} businesses need a ${CITY_AUTHORITY[f.city]} certificate`;
     if (f.licenceExpiresOn && f.licenceExpiresOn < pkDate()) e['organisation.licenceExpiresOn'] = 'This food licence has already expired';
+    if ((f.ownerName ?? '').trim().length < 2) e['organisation.ownerName'] = "Enter the owner's name";
+    if (!CNIC.test((f.ownerCnic ?? '').trim())) e['organisation.ownerCnic'] = 'Enter the 13-digit CNIC, e.g. 12345-1234567-1';
+    if (!f.certificateFile) e.certificateFile = 'Add your food authority certificate';
   }
   return e;
 }
@@ -134,7 +141,17 @@ export default function RegisterForm({ active }) {
     setPending(true);
     try {
       await register(registerBody(kind, f));
-      toast.success(kind === 'RIDER' ? 'Account created. Apply to an organisation to start riding.' : 'Account created. An administrator will verify your organisation.');
+      // Documents go up right after the account exists (they need the login token)
+      try {
+        await uploadPicked(kind === 'RIDER'
+          ? [{ kind: 'RIDER_CNIC', file: f.cnicFile }, { kind: 'RIDER_FACE', file: f.faceFile }, { kind: 'DRIVING_LICENCE', file: f.licenceFile }]
+          : kind === 'NGO' ? [] : [{ kind: 'FOOD_CERTIFICATE', file: f.certificateFile }, { kind: 'OWNER_CNIC', file: f.ownerCnicFile }]);
+      } catch (uploadError) {
+        toast.error(`Account created, but a document did not upload: ${uploadError.message} Upload it again from your profile.`);
+      }
+      toast.success(kind === 'RIDER'
+        ? 'Account created. An administrator checks your details first (usually within 24 hours); then apply to up to 3 NGOs.'
+        : kind === 'NGO' ? 'Account created. An administrator will verify your organisation.' : 'Account created. Your certificate is being read; an administrator checks it and approves you.');
     } catch (err) {
       setPending(false);
       setError(err);
@@ -178,9 +195,17 @@ export default function RegisterForm({ active }) {
 
         {step === 1 && kind === 'RIDER' && (
           <>
-            <Field label="CNIC number" hint="Only a secure fingerprint and the last 4 digits are stored. One CNIC, one account." error={errors['volunteer.cnic']}>
-              <Input inputMode="numeric" placeholder="12345-1234567-1" autoComplete="off" {...bind('cnic')} maxLength={15} />
-            </Field>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="CNIC number" hint="Only a secure fingerprint and the last 4 digits are stored. One CNIC, one account." error={errors['volunteer.cnic']}>
+                <Input inputMode="numeric" placeholder="12345-1234567-1" autoComplete="off" {...bind('cnic')} maxLength={15} />
+              </Field>
+              <Field label="Driving licence number" error={errors['volunteer.drivingLicenceNumber']}><Input autoComplete="off" {...bind('drivingLicenceNumber')} maxLength={30} /></Field>
+              <FilePick label="Picture of your CNIC" file={f.cnicFile} onPick={(cnicFile) => set({ cnicFile })} error={errors.cnicFile} />
+              <FilePick label="Photo of your face" hint="Your NGO compares it with you in person." file={f.faceFile} onPick={(faceFile) => set({ faceFile })} error={errors.faceFile} />
+              <FilePick label="Picture of your driving licence" optional file={f.licenceFile} onPick={(licenceFile) => set({ licenceFile })} />
+              <Field label="Vehicle registration number" optional error={errors['volunteer.vehicleRegistration']}><Input {...bind('vehicleRegistration')} maxLength={20} placeholder="e.g. LEB-1234" /></Field>
+            </div>
+            <Notice tone="sand">An administrator checks your CNIC, name, licence and vehicle papers first. Then you apply to up to 3 NGOs; one approval is enough to start, and that NGO is responsible for you.</Notice>
             <RiderFields values={f} set={set} errors={errors} />
             <div className="rounded-lg bg-sand p-5">
               <h2 className="text-lg font-bold">Food Rider code of conduct</h2>
@@ -194,16 +219,30 @@ export default function RegisterForm({ active }) {
           <>
             <div className="grid gap-4">
               <Field label={kind === 'NGO' ? 'NGO name' : 'Business name'} error={errors['organisation.name']}><Input autoComplete="organization" {...bind('orgName')} maxLength={150} /></Field>
-              <LocationFields values={f} set={set} errors={errors} prefix="organisation." />
+              <LocationFields values={f} set={(patch) => set(patch.area !== undefined && kind !== 'NGO' ? { ...patch, city: cityOfArea(patch.area), licenceAuthority: CITY_AUTHORITY[cityOfArea(patch.area)] } : patch)} errors={errors} prefix="organisation." />
             </div>
 
             {kind !== 'NGO' && (
-              <fieldset className="grid gap-4 sm:grid-cols-2">
-                <legend className="font-display mb-3 text-xl font-bold">Food licence</legend>
-                <Field label="Licence number" error={errors['organisation.licenceNumber']}><Input {...bind('licenceNumber')} maxLength={50} /></Field>
-                <Field label="Issuing authority" error={errors['organisation.licenceAuthority']}><Input {...bind('licenceAuthority')} maxLength={100} /></Field>
-                <Field label="Expires on" optional error={errors['organisation.licenceExpiresOn']}><Input type="date" min={pkDate()} {...bind('licenceExpiresOn')} /></Field>
-              </fieldset>
+              <>
+                <fieldset className="grid gap-4 sm:grid-cols-2">
+                  <legend className="font-display mb-3 text-xl font-bold">Food authority certificate</legend>
+                  <Field label="City" error={errors['organisation.city']}>
+                    <Select value={f.city} onChange={(e) => set({ city: e.target.value, licenceAuthority: CITY_AUTHORITY[e.target.value] })} options={Object.keys(CITY_AUTHORITY).map((c) => [c, c])} />
+                  </Field>
+                  <Field label="Issuing authority" hint="Islamabad: Islamabad Food Authority. Rawalpindi: Punjab Food Authority." error={errors['organisation.licenceAuthority']}>
+                    <Select {...bind('licenceAuthority')} options={Object.values(CITY_AUTHORITY).map((a) => [a, a])} />
+                  </Field>
+                  <FilePick label="Certificate" hint="A clear photo or scan. We read the licence number and expiry date from it." file={f.certificateFile} onPick={(certificateFile) => set({ certificateFile })} error={errors.certificateFile} />
+                  <Field label="Licence number" optional hint="Read from the certificate if you leave it empty." error={errors['organisation.licenceNumber']}><Input {...bind('licenceNumber')} maxLength={50} /></Field>
+                  <Field label="Expires on" optional error={errors['organisation.licenceExpiresOn']}><Input type="date" min={pkDate()} {...bind('licenceExpiresOn')} /></Field>
+                </fieldset>
+                <fieldset className="grid gap-4 sm:grid-cols-2">
+                  <legend className="font-display mb-3 text-xl font-bold">Owner</legend>
+                  <Field label="Owner's full name" error={errors['organisation.ownerName']}><Input {...bind('ownerName')} maxLength={100} /></Field>
+                  <Field label="Owner's CNIC" hint="Only a secure fingerprint and the last 4 digits are stored." error={errors['organisation.ownerCnic']}><Input inputMode="numeric" placeholder="12345-1234567-1" autoComplete="off" {...bind('ownerCnic')} maxLength={15} /></Field>
+                  <FilePick label="Picture of the owner's CNIC" optional file={f.ownerCnicFile} onPick={(ownerCnicFile) => set({ ownerCnicFile })} />
+                </fieldset>
+              </>
             )}
 
             {kind === 'NGO' && (

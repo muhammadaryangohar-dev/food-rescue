@@ -7,10 +7,14 @@ import { claimTask, unclaimTask } from '../src/modules/rescue/rescue.service.js'
 beforeAll(async () => {
   await resetDb();
   const passwordHash = await bcrypt.hash('Password123', 4);
+  // Riders of Rizq (ngo@foodrescue.test, the NGO in acceptedScenario): admin-checked and approved by Rizq
+  const rizq = await prisma.organisation.findFirst({ where: { name: 'Rizq' } });
   for (let i = 1; i <= 6; i++) {
-    await prisma.user.create({
-      data: { email: `racer${i}@test.local`, name: `Racer ${i}`, role: 'VOLUNTEER', passwordHash, volunteerProfile: { create: { approvalStatus: 'VERIFIED', onDuty: true, conductAcceptedAt: new Date() } } },
+    const u = await prisma.user.create({
+      data: { email: `racer${i}@test.local`, name: `Racer ${i}`, role: 'VOLUNTEER', passwordHash, volunteerProfile: { create: { approvalStatus: 'VERIFIED', adminCheckStatus: 'VERIFIED', onDuty: true, conductAcceptedAt: new Date() } } },
+      include: { volunteerProfile: true },
     });
+    await prisma.riderMembership.create({ data: { volunteerId: u.volunteerProfile.id, organisationId: rizq.id, status: 'APPROVED', cnicCheckedAt: new Date(), termsAcceptedAt: new Date() } });
   }
 });
 afterAll(() => prisma.$disconnect());
@@ -36,7 +40,7 @@ describe('volunteer claim race', () => {
 
     const v1 = await user('racer1@test.local');
     await claimTask(v1, task.id);
-    await unclaimTask(v1, task.id);
+    await unclaimTask(v1, task.id, { reasonCode: 'CLAIMED_BY_MISTAKE' });
     const v2 = await user('racer2@test.local');
     const claimed = await claimTask(v2, task.id);
     expect(claimed.status).toBe('CLAIMED');

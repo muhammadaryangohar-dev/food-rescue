@@ -1,5 +1,5 @@
-// Food Riders, mounted at /api/riders. Riders apply to organisations and switch on duty;
-// organisations (NGO, restaurant or marquee staff) approve, suspend or remove their riders.
+// Food Riders, mounted at /api/riders. Riders apply to NGOs (after the admin check) and
+// switch on duty; NGOs approve, suspend or remove their riders and record rider pay.
 import { Router } from 'express';
 import { z } from 'zod';
 import { authenticate, requireRole } from '../../middleware/auth.js';
@@ -15,15 +15,15 @@ router.use(authenticate);
 const idParams = z.object({ id: z.coerce.number().int().positive() });
 const STATUSES = ['PENDING', 'APPROVED', 'REJECTED', 'SUSPENDED', 'REMOVED', 'LEFT', 'EXPIRED'];
 
-// ---- organisations a rider can apply to (verified, licence valid)
+// ---- NGOs a rider can apply to (verified). Riders work for NGOs only since 2026-12-13.
 router.get(
   '/organisations',
   requireRole('VOLUNTEER', 'ADMIN'),
-  validate({ query: z.object({ type: z.enum(['NGO', 'RESTAURANT', 'MARQUEE_CATERER']).optional(), area: z.string().trim().max(100).optional() }) }),
+  validate({ query: z.object({ type: z.enum(['NGO']).optional(), area: z.string().trim().max(100).optional() }) }),
   async (req, res) => {
     const orgs = await prisma.organisation.findMany({
-      where: { verificationStatus: 'VERIFIED', ...(req.q.type ? { type: req.q.type } : {}), ...(req.q.area ? { area: { equals: req.q.area, mode: 'insensitive' } } : {}) },
-      select: { id: true, name: true, type: true, area: true, verificationStatus: true, licenceExpiresOn: true },
+      where: { verificationStatus: 'VERIFIED', type: 'NGO', ...(req.q.area ? { area: { equals: req.q.area, mode: 'insensitive' } } : {}) },
+      select: { id: true, name: true, type: true, area: true, verificationStatus: true, licenceExpiresOn: true, blockedAt: true },
       orderBy: { name: 'asc' },
     });
     res.json({ organisations: orgs.filter((o) => orgCanAct(o)).map(({ licenceExpiresOn, verificationStatus, ...o }) => o) });
@@ -56,6 +56,47 @@ router.get('/me/record', requireRole('VOLUNTEER'), async (req, res) => {
   res.json({ record: await riders.riderRecord(req.user, req.user.volunteerProfile.id) });
 });
 
+// Where the rider stands: admin check, NGOs (pending / approved / rejected), missing documents, warnings
+router.get('/me/status', requireRole('VOLUNTEER'), async (req, res) => {
+  res.json({ status: await riders.riderStatus(req.user) });
+});
+
+// Live location from the phone (browser geolocation), shown only during the rider's active task
+router.patch(
+  '/me/location',
+  requireRole('VOLUNTEER'),
+  validate({ body: z.object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) }).strict() }),
+  async (req, res) => {
+    res.json({ location: await riders.updateLocation(req.user, req.body) });
+  },
+);
+
+// Completed rides and what the NGOs owe (fare table by distance)
+router.get('/me/earnings', requireRole('VOLUNTEER'), async (req, res) => {
+  res.json({ earnings: await riders.myEarnings(req.user) });
+});
+
+// ---- vehicles (a rider may have several; the active one sets the capacity)
+const vehicleBody = z
+  .object({
+    type: z.enum(['MOTORBIKE', 'CAR', 'PICKUP'], { errorMap: () => ({ message: 'Choose motorbike, car or pickup' }) }),
+    registrationNumber: z.string().trim().min(3).max(20).optional(),
+    maxServings: z.number().int().min(1).max(500).optional(),
+  })
+  .strict();
+router.get('/me/vehicles', requireRole('VOLUNTEER'), async (req, res) => {
+  res.json({ vehicles: await riders.myVehicles(req.user) });
+});
+router.post('/me/vehicles', requireRole('VOLUNTEER'), validate({ body: vehicleBody }), async (req, res) => {
+  res.status(201).json({ vehicle: await riders.addVehicle(req.user, req.body) });
+});
+router.post('/me/vehicles/:id/activate', requireRole('VOLUNTEER'), validate({ params: idParams }), async (req, res) => {
+  res.json({ vehicle: await riders.activateVehicle(req.user, req.params.id) });
+});
+router.delete('/me/vehicles/:id', requireRole('VOLUNTEER'), validate({ params: idParams }), async (req, res) => {
+  res.json(await riders.removeVehicle(req.user, req.params.id));
+});
+
 // ---- the organisation's side (its staff: NGO, restaurant or marquee accounts)
 router.get(
   '/organisation',
@@ -75,12 +116,37 @@ router.patch(
       .object({
         action: z.enum(['APPROVE', 'REJECT', 'SUSPEND', 'REINSTATE', 'REMOVE']),
         reason: z.string().trim().min(3, 'Give a short reason').max(300).optional(),
+        reasonCode: z.string().trim().regex(/^[A-Z_]+$/, 'Unknown reason code').optional(),
         cnicChecked: z.boolean().optional(),
+        termsAccepted: z.boolean().optional(),
       })
       .strict(),
   }),
   async (req, res) => {
     res.json({ application: await riders.decide(req.user, req.params.id, req.body) });
+  },
+);
+
+// The terms an NGO accepts when approving a rider (shown before the Approve button)
+router.get('/organisation/terms', requireRole('NGO'), (_req, res) => {
+  res.json({ terms: riders.NGO_RIDER_TERMS });
+});
+
+// What the NGO owes its riders, per completed ride; and marking rides as paid
+router.get(
+  '/organisation/payouts',
+  requireRole('NGO'),
+  validate({ query: z.object({ paid: z.enum(['true', 'false']).optional() }) }),
+  async (req, res) => {
+    res.json(await riders.ngoPayouts(req.user, req.q));
+  },
+);
+router.post(
+  '/organisation/payouts/pay',
+  requireRole('NGO'),
+  validate({ body: z.object({ taskIds: z.array(z.number().int().positive()).min(1).max(100) }).strict() }),
+  async (req, res) => {
+    res.json(await riders.markPaid(req.user, req.body.taskIds));
   },
 );
 

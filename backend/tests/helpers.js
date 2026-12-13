@@ -7,7 +7,7 @@ import { invalidateConfigCache } from '../src/lib/config.js';
 import { createListing } from '../src/modules/listings/listing.service.js';
 import { createRequest } from '../src/modules/matching/request.service.js';
 import { createAllocation, acceptAllocation } from '../src/modules/allocations/allocation.service.js';
-import { claimTask } from '../src/modules/rescue/rescue.service.js';
+import { claimTask, arrive } from '../src/modules/rescue/rescue.service.js';
 import { deriveOtp } from '../src/lib/otp.js';
 
 if (!process.env.DATABASE_URL?.includes('localhost')) {
@@ -15,6 +15,7 @@ if (!process.env.DATABASE_URL?.includes('localhost')) {
 }
 
 const TABLES = [
+  'documents', 'rider_vehicles', 'rider_cancellations', 'demand_exceptions', 'route_cache',
   'rider_ratings', 'rider_memberships', 'match_decisions', 'handover_records', 'reports', 'rescue_tasks', 'allocations', 'ngo_requests',
   'surplus_listings', 'event_food_plans', 'events', 'daily_food_records', 'food_items', 'notifications',
   'status_history', 'system_config', 'volunteer_profiles', 'users', 'organisations', 'food_categories',
@@ -68,12 +69,25 @@ export async function acceptedScenario({ quantity = 20, selfCollect = false } = 
   return { listing, request, allocation: accepted, task: accepted.task };
 }
 
-/** acceptedScenario + claimed by volunteer@foodrescue.test */
+/**
+ * The collector presses "I have arrived" (stop PICKUP at the restaurant or DROPOFF at the
+ * NGO) and the code that is made then is returned (what the collector / the NGO would see).
+ */
+export async function arriveAndGetCode(collector, taskId, stop = 'PICKUP') {
+  await arrive(collector, taskId, { stop });
+  const t = await prisma.rescueTask.findUnique({ where: { id: taskId } });
+  return stop === 'PICKUP' ? deriveOtp(t.pickupNonce, 'PICKUP') : deriveOtp(t.deliveryNonce, 'DELIVERY');
+}
+
+/** acceptedScenario + claimed by volunteer@foodrescue.test, who has arrived at the restaurant. */
 export async function claimedScenario(opts) {
   const s = await acceptedScenario(opts);
-  await claimTask(await user('volunteer@foodrescue.test'), s.task.id);
+  const rider = await user('volunteer@foodrescue.test');
+  await claimTask(rider, s.task.id);
+  const pickupCode = await arriveAndGetCode(rider, s.task.id, 'PICKUP');
   const task = await prisma.rescueTask.findUnique({ where: { id: s.task.id } });
-  return { ...s, task, pickupCode: deriveOtp(task.otpNonce, 'PICKUP'), deliveryCode: deriveOtp(task.otpNonce, 'DELIVERY') };
+  // The delivery code only exists after "I have arrived" at the NGO: deliveryCode() makes it
+  return { ...s, task, pickupCode, rider, deliveryCode: () => arriveAndGetCode(rider, s.task.id, 'DROPOFF') };
 }
 
 export { prisma };

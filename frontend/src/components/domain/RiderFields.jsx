@@ -1,5 +1,5 @@
 // Food Rider details, shared by sign-up and the rider's profile.
-import { VEHICLE_CAPACITY, VEHICLE_LABEL } from '../../lib/constants.js';
+import { VEHICLE_CAPACITY, VEHICLE_CHOICES, VEHICLE_LABEL } from '../../lib/constants.js';
 import { hourLabel } from '../../lib/format.js';
 import { Field, Input, Select } from '../ui/index.jsx';
 import { AreaInput, useAreas } from './LocationFields.jsx';
@@ -15,9 +15,9 @@ export default function RiderFields({ values, set, errors = {}, prefix = 'volunt
       <fieldset className="grid gap-4 sm:grid-cols-2">
         <legend className="font-display mb-3 text-xl font-bold">Your vehicle</legend>
         <Field label="Vehicle" error={err('vehicleType')}>
-          <Select {...bind('vehicleType')} onChange={(e) => set({ vehicleType: e.target.value, maxServings: String(VEHICLE_CAPACITY[e.target.value] ?? '') })} placeholder="Choose one" options={Object.entries(VEHICLE_LABEL)} />
+          <Select {...bind('vehicleType')} onChange={(e) => set({ vehicleType: e.target.value, maxServings: String(VEHICLE_CAPACITY[e.target.value] ?? '') })} placeholder="Choose one" options={VEHICLE_CHOICES.map((v) => [v, VEHICLE_LABEL[v]])} />
         </Field>
-        <Field label="Most servings you can carry" hint="Tasks bigger than this are hidden from you." error={err('maxServings')}>
+        <Field label="Most servings you can carry" hint="Tasks bigger than this are marked and cannot be claimed." error={err('maxServings')}>
           <Input type="number" min={1} max={500} inputMode="numeric" {...bind('maxServings')} />
         </Field>
       </fieldset>

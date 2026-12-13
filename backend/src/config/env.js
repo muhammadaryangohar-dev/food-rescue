@@ -1,6 +1,7 @@
 // Loads and validates environment variables once, at start-up.
 // If something required is missing the server refuses to start with a clear message.
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import { z } from 'zod';
 
 const schema = z
@@ -38,6 +39,9 @@ export function parseEnv(source) {
     ok: true,
     // Development fallback only: production refuses to start without its own OTP_SECRET.
     usingOtpFallback: !d.OTP_SECRET,
+    // A short fingerprint of the code key (not the key itself): two servers show the same
+    // fingerprint only if they use the same key, so the team can compare without sharing it
+    otpKeyFingerprint: crypto.createHash('sha256').update(`foodrescue-otp-key:${d.OTP_SECRET || d.JWT_SECRET}`).digest('hex').slice(0, 8),
     env: {
       ...d,
       OTP_SECRET: d.OTP_SECRET || d.JWT_SECRET,
@@ -54,6 +58,8 @@ if (!result.ok) {
 }
 if (result.usingOtpFallback && result.env.NODE_ENV === 'development') {
   console.warn('Warning: OTP_SECRET is not set, so pickup/delivery codes use JWT_SECRET. Set a separate OTP_SECRET before deploying.');
+  console.warn('         Every laptop on the shared database must use the SAME OTP_SECRET, or codes made on one laptop fail on another.');
 }
 
 export const env = result.env;
+export const otpKeyFingerprint = result.otpKeyFingerprint;

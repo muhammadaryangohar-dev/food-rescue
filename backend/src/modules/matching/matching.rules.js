@@ -6,7 +6,8 @@
 // Stage 2 (scorePair): an explainable score out of 100, made of five parts:
 //   freshness 30, collection feasibility 25, quantity fit 20, proximity 15, fairness 10
 // (default weights; admins change them in SystemConfig).
-import { haversineKm, travelMinutes } from '../../lib/haversine.js';
+import { travelMinutes } from '../../lib/haversine.js';
+import { distanceBetween } from '../../lib/geo.js';
 import { orgCanAct } from '../../lib/access.js';
 import { pkDateLabel, pkTimeLabel } from '../../lib/time.js';
 
@@ -45,7 +46,10 @@ export function checkPair(listing, request, ctx) {
   const ngo = request.ngo;
   const fail = (reason) => ({ ok: false, reason });
 
-  if (listing.categoryId !== request.categoryId) {
+  // Same category, or an equivalent one (same matchGroup: e.g. restaurant "Rice and biryani"
+  // and event "Biryani and pulao"), since restaurants and marquees have separate lists
+  const sameGroup = listing.category?.matchGroup && listing.category.matchGroup === request.category?.matchGroup;
+  if (listing.categoryId !== request.categoryId && !sameGroup) {
     return fail(`this food is ${listing.category?.name ?? 'a different category'}, but the request is for ${request.category?.name ?? 'another category'}`);
   }
   if (!orgCanAct(listing.organisation, now)) return fail('the donor business is not verified or its food licence has expired');
@@ -55,7 +59,9 @@ export function checkPair(listing, request, ctx) {
   const minQ = Math.min(cfg.minAllocation, ctx.remainingNeed);
   if (ctx.remaining < minQ) return fail(`only ${ctx.remaining} servings are left on this listing, below the minimum offer of ${minQ}`);
 
-  const km = haversineKm(listing.latitude, listing.longitude, ngo.latitude, ngo.longitude);
+  // Road distance and driving time from OpenStreetMap when cached, else the straight line
+  const route = distanceBetween(listing, ngo);
+  const km = route.km;
   if (km === null) return fail('the donor or NGO location is missing, so the distance cannot be checked');
   const radius = ngo.serviceRadiusKm ?? DEFAULT_RADIUS_KM;
   if (km > radius) return fail(`the food is ${km1(km)} away, outside the NGO's ${radius} km service radius`);
@@ -68,7 +74,7 @@ export function checkPair(listing, request, ctx) {
   // Worst case: the NGO takes its whole response window to accept, then the collector
   // needs PICKUP_LEAD_MINUTES to set off.
   const pickupAt = new Date(now.getTime() + ((cfg.responseMinutes ?? 0) + PICKUP_LEAD_MINUTES) * MIN);
-  const arriveAt = new Date(pickupAt.getTime() + travelMinutes(km, cfg.speedKmh) * MIN);
+  const arriveAt = new Date(pickupAt.getTime() + (route.minutes ?? travelMinutes(km, cfg.speedKmh)) * MIN);
   if (pickupAt > listing.collectionDeadline) {
     return fail(`collection closes at ${pkTimeLabel(listing.collectionDeadline)}, too soon to arrange a pickup`);
   }

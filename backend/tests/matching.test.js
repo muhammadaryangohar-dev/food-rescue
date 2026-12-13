@@ -196,7 +196,8 @@ describe('matching engine (database)', () => {
 
   it('respects the 2-hour near-expiry rule end to end', async () => {
     // Food with 90 minutes left, ~7 km from Rizq (F-8): Rizq must not get it
-    const l = await makeListing({ quantity: 20, safeHours: 1.5, deadlineHours: 1.3 });
+    // Collect by 21 min before Safe until: the distance-based gap (2026-12-13) needs about 20
+    const l = await makeListing({ quantity: 20, safeHours: 1.5, deadlineHours: 1.15 });
     await prisma.surplusListing.update({ where: { id: l.id }, data: { latitude: 33.66965, longitude: 73.134633 } });
     const r = await makeRequest({ quantity: 20 });
     const result = await runMatching({ reason: 'test' });

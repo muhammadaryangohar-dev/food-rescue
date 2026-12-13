@@ -28,6 +28,8 @@ export function registerBody(kind, f) {
         ...compact({
           cnic: text(f.cnic),
           vehicleType: f.vehicleType,
+          vehicleRegistration: text(f.vehicleRegistration),
+          drivingLicenceNumber: text(f.drivingLicenceNumber),
           maxServings: int(f.maxServings),
           emergencyContactName: text(f.emergencyContactName),
           emergencyContactPhone: text(f.emergencyContactPhone),
@@ -68,7 +70,15 @@ export function registerBody(kind, f) {
     donorType: kind,
     organisation: {
       ...organisation,
-      ...compact({ licenceNumber: text(f.licenceNumber), licenceAuthority: text(f.licenceAuthority), licenceExpiresOn: f.licenceExpiresOn }),
+      // The licence number is optional: it is read from the uploaded certificate
+      ...compact({
+        city: f.city,
+        licenceNumber: text(f.licenceNumber),
+        licenceAuthority: text(f.licenceAuthority),
+        licenceExpiresOn: f.licenceExpiresOn,
+        ownerName: text(f.ownerName),
+        ownerCnic: text(f.ownerCnic),
+      }),
     },
   };
 }
@@ -113,6 +123,7 @@ export function requestBody(f) {
 export function eventBody(f) {
   return {
     ...compact({
+      eventType: f.eventType,
       name: text(f.name),
       date: fromLocalInput(f.date),
       venue: text(f.venue),

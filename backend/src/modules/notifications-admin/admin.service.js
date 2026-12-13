@@ -1,50 +1,246 @@
 // M12 admin controls + FR2 verification and administration.
-import { prisma } from '../../lib/prisma.js';
+import { prisma, TX_OPTIONS } from '../../lib/prisma.js';
 import { withAllocationLock } from '../../lib/lock.js';
 import { recordTransition, ENTITY } from '../../lib/history.js';
 import { notifyUsers, orgUserIds } from '../../lib/notify.js';
 import { getAllConfig, invalidateConfigCache } from '../../lib/config.js';
 import { CONFIG_DEFAULTS } from '../../config/defaults.js';
 import { badRequest, notFound } from '../../lib/errors.js';
-import { publicUser, licenceExpired } from '../../lib/access.js';
+import { publicUser, licenceExpired, cityOfArea, AUTHORITY_FOR_CITY } from '../../lib/access.js';
+import { ORG_REJECTION_REASONS, RIDER_REJECTION_REASONS, reasonText, isFinalReason } from '../../lib/reasons.js';
+import { refreshRiderApproval } from '../../lib/riders.js';
+import { latestByKind } from '../documents/document.service.js';
+import { releaseBlockedRiderTasks } from '../rescue/rescue.service.js';
 import { createAllocation } from '../allocations/allocation.service.js';
 import { runSweep } from '../allocations/sweep.service.js';
 import { runMatchingNow } from '../matching/matching.trigger.js';
 
 // ---------------------------------------------------------------- verification
 
-// Donor businesses show their food licence so the admin can check it before approving.
-export async function pendingVerifications(status = 'PENDING') {
-  const [organisations, volunteers] = await Promise.all([
-    prisma.organisation.findMany({ where: { verificationStatus: status }, include: { users: { select: { id: true, name: true, email: true, phone: true } } }, orderBy: { createdAt: 'asc' } }),
-    prisma.volunteerProfile.findMany({ where: { approvalStatus: status }, include: { user: { select: { id: true, name: true, email: true, phone: true } } } }),
-  ]);
+/**
+ * What the admin must look at for a donor business, as flags for the approval view
+ * (item 12): licence state, certificate and its scan, owner details, city/authority match.
+ */
+export function licenceStatus(org, docs = {}) {
+  if (org.type === 'NGO') return null;
+  const cert = docs.FOOD_CERTIFICATE ?? null;
+  const expected = AUTHORITY_FOR_CITY[org.city ?? cityOfArea(org.area)];
+  const problems = [];
+  if (!cert) problems.push('LICENCE_MISSING');
+  if (!org.licenceNumber) problems.push('LICENCE_NUMBER_MISSING');
+  if (!org.licenceExpiresOn) problems.push('EXPIRY_MISSING');
+  if (licenceExpired(org)) problems.push('LICENCE_EXPIRED');
+  if (org.licenceAuthority && expected && org.licenceAuthority !== expected) problems.push('WRONG_AUTHORITY');
+  if (!org.ownerName || !org.ownerCnicLast4) problems.push('OWNER_DETAILS_MISSING');
+  const scan = cert?.ocrFields ?? null;
+  if (scan?.businessName && !org.name.toLowerCase().split(/\s+/).some((w) => w.length > 2 && scan.businessName.toLowerCase().includes(w))) problems.push('LICENCE_NAME_MISMATCH');
   return {
-    organisations: organisations.map((o) => (o.type === 'NGO' ? o : { ...o, licenceExpired: licenceExpired(o) })),
-    volunteers,
+    state: licenceExpired(org) ? 'EXPIRED' : problems.length ? 'CHECK_NEEDED' : 'OK',
+    licenceExpired: licenceExpired(org),
+    expectedAuthority: expected,
+    certificate: cert ? { id: cert.id, fileName: cert.fileName, uploadedAt: cert.createdAt, scanStatus: cert.ocrStatus, scanned: scan } : null,
+    problems,
   };
 }
 
-const VERIFY_MESSAGE = { VERIFIED: 'has been verified. You can now use FoodRescue fully.', REJECTED: 'was not approved. Contact an administrator for details.', PENDING: 'is pending review again.' };
+const USER_PICK = { select: { id: true, name: true, email: true, phone: true } };
 
-export async function setOrganisationVerification(id, status) {
-  const current = await prisma.organisation.findUnique({ where: { id } });
-  if (!current) throw notFound('Organisation');
-  // Only licensed businesses donate: an expired licence cannot be approved
-  if (status === 'VERIFIED' && current.type !== 'NGO' && licenceExpired(current)) {
-    throw badRequest(`The food licence of "${current.name}" expired on ${current.licenceExpiresOn.toISOString().slice(0, 10)}. Ask the business to upload a renewed licence first.`);
-  }
-  const org = await prisma.organisation.update({ where: { id }, data: { verificationStatus: status } });
-  await notifyUsers(prisma, await orgUserIds(prisma, id), { type: 'VERIFICATION', message: `Your organisation "${org.name}" ${VERIFY_MESSAGE[status]}` });
-  return org;
+// Newest first (item 7). Donor businesses come with their licence status and documents.
+export async function pendingVerifications(status = 'PENDING') {
+  const [organisations, volunteers] = await Promise.all([
+    prisma.organisation.findMany({ where: { verificationStatus: status }, include: { users: USER_PICK }, orderBy: { createdAt: 'desc' } }),
+    // Riders: the admin's own check comes first; NGO approvals follow (see riders module)
+    prisma.volunteerProfile.findMany({
+      where: { adminCheckStatus: status },
+      include: { user: { select: { id: true, name: true, email: true, phone: true, createdAt: true } }, vehicles: true, memberships: { include: { organisation: { select: { id: true, name: true, type: true } } } } },
+      orderBy: { user: { createdAt: 'desc' } },
+    }),
+  ]);
+  const orgDocs = await prisma.document.findMany({ where: { organisationId: { in: organisations.map((o) => o.id) } }, select: DOC_META, orderBy: { createdAt: 'desc' } });
+  const riderDocs = await prisma.document.findMany({ where: { volunteerId: { in: volunteers.map((v) => v.id) } }, select: DOC_META, orderBy: { createdAt: 'desc' } });
+  const group = (docs, key) => {
+    const m = new Map();
+    for (const d of docs) {
+      if (!m.has(d[key])) m.set(d[key], []);
+      m.get(d[key]).push(d);
+    }
+    return m;
+  };
+  const byOrg = group(orgDocs, 'organisationId');
+  const byRider = group(riderDocs, 'volunteerId');
+  return {
+    organisations: organisations.map((o) => {
+      const { ownerCnicHash, ...safe } = o;
+      const docs = latestByKind(byOrg.get(o.id) ?? []);
+      return o.type === 'NGO' ? safe : { ...safe, licenceExpired: licenceExpired(o), licence: licenceStatus(o, docs), documents: Object.values(docs) };
+    }),
+    volunteers: volunteers.map((v) => riderCheckView(v, byRider.get(v.id) ?? [])),
+  };
 }
 
-export async function setVolunteerApproval(id, status, resetNoShows = false) {
-  const v = await prisma.volunteerProfile.update({ where: { id }, data: { approvalStatus: status, ...(resetNoShows ? { noShowCount: 0 } : {}) } });
-  // REJECTED is an admin block that works everywhere, even if organisations approved the rider
-  const message = status === 'REJECTED' ? 'has been blocked by an administrator. Contact an administrator for details.' : VERIFY_MESSAGE[status];
-  await notifyUsers(prisma, [v.userId], { type: 'VERIFICATION', message: `Your Food Rider account ${message}` });
-  return v;
+const DOC_META = { id: true, kind: true, organisationId: true, volunteerId: true, vehicleId: true, fileName: true, mimeType: true, sizeBytes: true, ocrStatus: true, ocrFields: true, createdAt: true };
+
+/** A rider as the admin sees them for the first check (item 10): what is there and what is missing. */
+function riderCheckView(v, docs) {
+  const { cnicHash, ...safe } = v;
+  const latest = latestByKind(docs);
+  const missing = [];
+  if (!v.cnicLast4) missing.push('CNIC');
+  if (!v.drivingLicenceNumber) missing.push('DRIVING_LICENCE_NUMBER');
+  for (const kind of ['RIDER_CNIC', 'RIDER_FACE', 'DRIVING_LICENCE']) if (!latest[kind]) missing.push(kind);
+  if (!docs.some((d) => d.kind === 'VEHICLE_DOCUMENT')) missing.push('VEHICLE_DOCUMENT');
+  return { ...safe, documents: Object.values(latest).concat(docs.filter((d) => d.kind === 'VEHICLE_DOCUMENT' && latest.VEHICLE_DOCUMENT?.id !== d.id)), missing };
+}
+
+/** One organisation with everything the admin needs (popup, item 12). */
+export async function organisationDetails(id) {
+  const o = await prisma.organisation.findUnique({ where: { id }, include: { users: USER_PICK } });
+  if (!o) throw notFound('Organisation');
+  const docs = await prisma.document.findMany({ where: { organisationId: id }, select: DOC_META, orderBy: { createdAt: 'desc' } });
+  const { ownerCnicHash, ...safe } = o;
+  return { ...safe, licence: licenceStatus(o, latestByKind(docs)), documents: docs };
+}
+
+/** One rider with documents, vehicles and NGO applications (popup, item 8). */
+export async function volunteerDetails(id) {
+  const v = await prisma.volunteerProfile.findUnique({
+    where: { id },
+    include: { user: { select: { id: true, name: true, email: true, phone: true, createdAt: true, active: true } }, vehicles: true, memberships: { include: { organisation: { select: { id: true, name: true, type: true } } }, orderBy: { appliedAt: 'desc' } } },
+  });
+  if (!v) throw notFound('Rider');
+  const docs = await prisma.document.findMany({ where: { volunteerId: id }, select: DOC_META, orderBy: { createdAt: 'desc' } });
+  return riderCheckView(v, docs);
+}
+
+const VERIFY_MESSAGE = { VERIFIED: 'has been verified. You can now use FoodRescue fully.', REJECTED: 'was not approved.', PENDING: 'is pending review again.' };
+
+/**
+ * Approve, reject or reset a business / NGO. Rejecting needs a reason code (item 11); a
+ * final code (duplicate, fake, food-safety record) also blocks the organisation.
+ * Approving a donor business needs its certificate, licence number and a valid expiry date.
+ */
+export async function setOrganisationVerification(id, { status, reasonCode, note } = {}) {
+  const current = await prisma.organisation.findUnique({ where: { id } });
+  if (!current) throw notFound('Organisation');
+  if (status === 'VERIFIED' && current.type !== 'NGO') {
+    // Only licensed businesses donate: an expired licence cannot be approved
+    if (licenceExpired(current)) {
+      throw badRequest(`The food licence of "${current.name}" expired on ${current.licenceExpiresOn.toISOString().slice(0, 10)}. Ask the business to upload a renewed licence first.`);
+    }
+    const cert = await prisma.document.count({ where: { organisationId: id, kind: 'FOOD_CERTIFICATE' } });
+    const gaps = [!cert && 'the food authority certificate', !current.licenceNumber && 'the licence number', !current.licenceExpiresOn && 'the licence expiry date'].filter(Boolean);
+    if (gaps.length) throw badRequest(`Before approving, ${current.name} needs ${gaps.join(', ')}. Enter what the certificate shows, or ask the business to upload it.`);
+    const expected = AUTHORITY_FOR_CITY[current.city ?? cityOfArea(current.area)];
+    if (current.licenceAuthority !== expected) throw badRequest(`${current.city ?? 'This'} business needs a ${expected} licence, not ${current.licenceAuthority ?? 'none'}`);
+  }
+  let reason = null;
+  if (status === 'REJECTED') {
+    if (!reasonCode) throw badRequest('Choose a reason for rejecting (reasonCode)');
+    try {
+      reason = reasonText(ORG_REJECTION_REASONS, reasonCode, note);
+    } catch (err) {
+      throw badRequest(err.message);
+    }
+  }
+  const final = status === 'REJECTED' && isFinalReason(ORG_REJECTION_REASONS, reasonCode);
+  const org = await prisma.organisation.update({
+    where: { id },
+    data: {
+      verificationStatus: status,
+      rejectionCode: status === 'REJECTED' ? reasonCode : null,
+      rejectionNote: status === 'REJECTED' ? reason : null,
+      ...(final ? { blockedAt: new Date(), blockReason: reason } : {}),
+    },
+  });
+  const message = status === 'REJECTED'
+    ? `Your organisation "${org.name}" was not approved: ${reason}${final ? ' This decision is final.' : ' Fix this and your account will be checked again.'}`
+    : `Your organisation "${org.name}" ${VERIFY_MESSAGE[status]}`;
+  await notifyUsers(prisma, await orgUserIds(prisma, id), { type: 'VERIFICATION', message });
+  const { ownerCnicHash, ...safe } = org;
+  return safe;
+}
+
+/** Admin licence corrections from the certificate (item 13: the admin checks the scan). */
+export async function updateOrganisationLicence(id, data) {
+  const current = await prisma.organisation.findUnique({ where: { id } });
+  if (!current) throw notFound('Organisation');
+  if (current.type === 'NGO') throw badRequest('NGOs have no food licence');
+  if (data.licenceNumber) {
+    const taken = await prisma.organisation.findFirst({ where: { licenceAuthority: data.licenceAuthority ?? current.licenceAuthority, licenceNumber: data.licenceNumber, id: { not: id } }, select: { name: true } });
+    if (taken) throw badRequest(`This licence number is already registered to ${taken.name}`);
+  }
+  const org = await prisma.organisation.update({ where: { id }, data });
+  const { ownerCnicHash, ...safe } = org;
+  return safe;
+}
+
+/** Block / unblock an organisation (item 9). A blocked organisation cannot log in or act. */
+export async function setOrganisationBlocked(user, id, { blocked, reason }) {
+  const current = await prisma.organisation.findUnique({ where: { id } });
+  if (!current) throw notFound('Organisation');
+  if (blocked && !reason) throw badRequest('Give a reason for blocking');
+  const org = await withAllocationLock(async (tx) => {
+    const updated = await tx.organisation.update({ where: { id }, data: blocked ? { blockedAt: new Date(), blockReason: reason } : { blockedAt: null, blockReason: null } });
+    await recordTransition(tx, { entity: 'ORGANISATION', entityId: id, from: current.blockedAt ? 'BLOCKED' : 'ACTIVE', to: blocked ? 'BLOCKED' : 'ACTIVE', reason: reason ?? 'Unblocked', actorUserId: user.id });
+    return updated;
+  });
+  await notifyUsers(prisma, await orgUserIds(prisma, id), {
+    type: 'VERIFICATION',
+    message: blocked ? `${org.name} has been blocked by an administrator: ${reason}` : `${org.name} has been unblocked. You can use FoodRescue again.`,
+  });
+  const { ownerCnicHash, ...safe } = org;
+  return safe;
+}
+
+/**
+ * The admin's first check of a rider (item 10): CNIC, name, driving licence and vehicle
+ * papers. VERIFIED lets the rider apply to NGOs (they start working after one NGO approves).
+ * REJECTED needs a reason code; it is also the admin block that works everywhere.
+ * PENDING sends the rider back to the check.
+ */
+export async function setVolunteerApproval(id, status, { resetNoShows = false, reasonCode, note } = {}) {
+  const current = await prisma.volunteerProfile.findUnique({ where: { id } });
+  if (!current) throw notFound('Rider');
+  if (status === 'VERIFIED' && !current.drivingLicenceNumber) {
+    throw badRequest('This rider has not given a driving licence number yet, so the check cannot pass');
+  }
+  let reason = null;
+  if (status === 'REJECTED') {
+    if (!reasonCode) throw badRequest('Choose a reason for rejecting or blocking the rider (reasonCode)');
+    try {
+      reason = reasonText(RIDER_REJECTION_REASONS, reasonCode, note);
+    } catch (err) {
+      throw badRequest(err.message);
+    }
+  }
+  const v = await prisma.$transaction(async (tx) => {
+    await tx.volunteerProfile.update({
+      where: { id },
+      data: {
+        adminCheckStatus: status,
+        adminCheckedAt: new Date(),
+        adminRejectionCode: status === 'REJECTED' ? reasonCode : null,
+        adminRejectionNote: reason,
+        // REJECTED is an admin block that works everywhere; lifting it re-checks the NGOs
+        ...(status === 'REJECTED' ? { approvalStatus: 'REJECTED', onDuty: false } : current.approvalStatus === 'REJECTED' ? { approvalStatus: 'PENDING' } : {}),
+        ...(resetNoShows ? { noShowCount: 0 } : {}),
+      },
+    });
+    if (status !== 'REJECTED') await refreshRiderApproval(tx, id);
+    return tx.volunteerProfile.findUnique({ where: { id } });
+  }, TX_OPTIONS);
+  // A block also frees the tasks the rider claimed but has not collected
+  if (status === 'REJECTED') await withAllocationLock((tx) => releaseBlockedRiderTasks(tx, id, null));
+  const message = {
+    VERIFIED: v.approvalStatus === 'VERIFIED'
+      ? 'passed the admin check. You can claim tasks for your NGOs.'
+      : 'passed the admin check. Now apply to up to 3 NGOs; you can start once one of them approves you.',
+    REJECTED: `has been blocked by an administrator: ${reason}`,
+    PENDING: 'is waiting for the admin check again.',
+  }[status];
+  await notifyUsers(prisma, [v.userId], { type: 'VERIFICATION', message: `Your Food Rider account ${message}`, link: '/rider/organisations' });
+  const { cnicHash, ...safe } = v;
+  return safe;
 }
 
 // ---------------------------------------------------------------- users

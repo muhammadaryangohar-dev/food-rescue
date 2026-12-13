@@ -20,6 +20,9 @@ import { CONFIG_DEFAULTS } from '../src/config/defaults.js';
 import { findArea } from '../src/lib/areas.js';
 import { newNonce, deriveOtp, hashOtp } from '../src/lib/otp.js';
 import { cnicFingerprint } from '../src/lib/riders.js';
+import { cityOfArea, AUTHORITY_FOR_CITY } from '../src/lib/access.js';
+import { haversineKm } from '../src/lib/haversine.js';
+import { fareForKm } from '../src/lib/fares.js';
 import { weekdayForecast } from '../src/modules/food-prevention/forecast.js';
 import { RESTAURANTS, EXPIRED_LICENCE, MARQUEES_CATERERS, NGOS, MANAGER_NAMES, RIDERS, MENUS, DEMO_LOGINS } from './seed-data/islamabad.js';
 
@@ -31,21 +34,35 @@ const MIN = 60_000;
 
 // Order matters: ids 1..14 on a fresh database (tests use id 1 = Cooked meals).
 // Add new categories at the END so existing ids never change.
+// Restaurant categories (scope RESTAURANT), then since 2026-12-13 the marquee / event
+// categories (scope EVENT). Equivalent dishes share a matchGroup so they fill the same requests.
+const R = 'RESTAURANT';
+const E = 'EVENT';
 const CATEGORIES = [
-  { name: 'Cooked meals', defaultSafeHours: 6 },
-  { name: 'Rice and biryani', defaultSafeHours: 6 },
-  { name: 'Bread and bakery', defaultSafeHours: 24 },
-  { name: 'Dairy', defaultSafeHours: 12 },
-  { name: 'Fruit and vegetables', defaultSafeHours: 48 },
-  { name: 'Sweets and desserts', defaultSafeHours: 24 },
-  { name: 'Packaged food', defaultSafeHours: 72 },
-  { name: 'Fast food', defaultSafeHours: 6 },
-  { name: 'Barbecue and kababs', defaultSafeHours: 6 },
-  { name: 'Lentils and vegetable dishes', defaultSafeHours: 6 },
-  { name: 'Nihari and haleem', defaultSafeHours: 6 }, // was "Pizza and pasta" (id 11); restaurants are desi now
-  { name: 'Salads and raita', defaultSafeHours: 4 },
-  { name: 'Breakfast items', defaultSafeHours: 6 },
-  { name: 'Drinks and juices', defaultSafeHours: 24 },
+  { name: 'Cooked meals', defaultSafeHours: 6, scope: R, matchGroup: 'CURRY' },
+  { name: 'Rice and biryani', defaultSafeHours: 6, scope: R, matchGroup: 'RICE' },
+  { name: 'Bread and bakery', defaultSafeHours: 24, scope: R, matchGroup: 'BREAD' },
+  { name: 'Dairy', defaultSafeHours: 12, scope: R, matchGroup: null },
+  { name: 'Fruit and vegetables', defaultSafeHours: 48, scope: R, matchGroup: null },
+  { name: 'Sweets and desserts', defaultSafeHours: 24, scope: R, matchGroup: 'SWEETS' },
+  { name: 'Packaged food', defaultSafeHours: 72, scope: R, matchGroup: null },
+  { name: 'Fast food', defaultSafeHours: 6, scope: R, matchGroup: null },
+  { name: 'Barbecue and kababs', defaultSafeHours: 6, scope: R, matchGroup: 'BBQ' },
+  { name: 'Lentils and vegetable dishes', defaultSafeHours: 6, scope: R, matchGroup: null },
+  { name: 'Nihari and haleem', defaultSafeHours: 6, scope: R, matchGroup: null }, // was "Pizza and pasta" (id 11); restaurants are desi now
+  { name: 'Salads and raita', defaultSafeHours: 4, scope: R, matchGroup: 'SALAD' },
+  { name: 'Breakfast items', defaultSafeHours: 6, scope: R, matchGroup: null },
+  { name: 'Drinks and juices', defaultSafeHours: 24, scope: R, matchGroup: 'DRINKS' },
+  // ---- marquee / event food (ids 15..23)
+  { name: 'Qorma and salan', defaultSafeHours: 6, scope: E, matchGroup: 'CURRY' },
+  { name: 'Biryani and pulao', defaultSafeHours: 6, scope: E, matchGroup: 'RICE' },
+  { name: 'Chinese food', defaultSafeHours: 6, scope: E, matchGroup: 'CHINESE' },
+  { name: 'Starters and snacks', defaultSafeHours: 4, scope: E, matchGroup: 'STARTERS' },
+  { name: 'Tikka and kababs', defaultSafeHours: 6, scope: E, matchGroup: 'BBQ' },
+  { name: 'Naan and roti', defaultSafeHours: 12, scope: E, matchGroup: 'BREAD' },
+  { name: 'Mithai and desserts', defaultSafeHours: 24, scope: E, matchGroup: 'SWEETS' },
+  { name: 'Raita and salad', defaultSafeHours: 4, scope: E, matchGroup: 'SALAD' },
+  { name: 'Beverages', defaultSafeHours: 24, scope: E, matchGroup: 'DRINKS' },
 ];
 
 // ---------------------------------------------------------------- helpers
@@ -74,19 +91,23 @@ function locate(area, key) {
   return { area: a.name, latitude: +(a.latitude + (r() - 0.5) * 0.004).toFixed(6), longitude: +(a.longitude + (r() - 0.5) * 0.004).toFixed(6) };
 }
 
-const LICENCE_AUTHORITY = 'Islamabad Food Authority';
-
 /**
  * Fictional food licence: valid for a year, or expired 20 days ago for EXPIRED_LICENCE.
- * Restaurants are IFA-DEMO-R001..., marquees / caterers IFA-DEMO-M001..., in list order,
- * so adding a restaurant never renumbers (and collides with) a marquee's licence.
+ * Islamabad businesses hold an Islamabad Food Authority licence (IFA-DEMO-...), Rawalpindi
+ * ones (incl. Bahria Town) a Punjab Food Authority licence (PFA-DEMO-...). Restaurants are
+ * ...R001, marquees / caterers ...M001, in list order, so numbers never collide.
  */
-function licenceFor(slug, prefix, n) {
+function licenceFor(slug, prefix, n, area) {
   const expires = new Date();
   expires.setUTCHours(0, 0, 0, 0);
   expires.setUTCDate(expires.getUTCDate() + (EXPIRED_LICENCE.includes(slug) ? -20 : 365));
-  return { licenceNumber: `IFA-DEMO-${prefix}${String(n).padStart(3, '0')}`, licenceAuthority: LICENCE_AUTHORITY, licenceExpiresOn: expires };
+  const city = cityOfArea(area);
+  const code = city === 'Rawalpindi' ? 'PFA' : 'IFA';
+  return { city, licenceNumber: `${code}-DEMO-${prefix}${String(n).padStart(3, '0')}`, licenceAuthority: AUTHORITY_FOR_CITY[city], licenceExpiresOn: expires };
 }
+
+/** Fictional owner of a donor business (the manager), with a fake CNIC's last 4 digits. */
+const ownerFor = (n) => ({ ownerName: MANAGER_NAMES[n % MANAGER_NAMES.length], ownerCnicLast4: String(1000 + n).slice(-4) });
 
 function emailFor(key) {
   const alias = Object.entries(DEMO_LOGINS).find(([, target]) => target === key)?.[0];
@@ -114,7 +135,7 @@ async function seedBase(client, passwordHash) {
     const old = await client.foodCategory.findUnique({ where: { name: from } });
     if (old && !(await client.foodCategory.findUnique({ where: { name: to } }))) await client.foodCategory.update({ where: { id: old.id }, data: { name: to } });
   }
-  for (const c of CATEGORIES) await client.foodCategory.upsert({ where: { name: c.name }, update: { defaultSafeHours: c.defaultSafeHours }, create: c });
+  for (const c of CATEGORIES) await client.foodCategory.upsert({ where: { name: c.name }, update: { defaultSafeHours: c.defaultSafeHours, scope: c.scope, matchGroup: c.matchGroup }, create: c });
   for (const [key, { value, description }] of Object.entries(CONFIG_DEFAULTS)) {
     await client.systemConfig.upsert({ where: { key }, update: { description }, create: { key, value, description } });
   }
@@ -134,16 +155,16 @@ async function seedBase(client, passwordHash) {
   let marqueeNo = 0;
   const contact = (slug) => ({ contactPhone: phone(200 + n), contactEmail: emailFor(slug) });
   for (const [slug, name, area, address, status, menu] of RESTAURANTS) {
-    const org = await upsertOrg(client, { name, type: 'RESTAURANT', address, ...locate(area, slug), ...licenceFor(slug, 'R', ++restaurantNo), ...contact(slug), verificationStatus: status, dailyCapacity: null, serviceRadiusKm: null });
+    const org = await upsertOrg(client, { name, type: 'RESTAURANT', address, ...locate(area, slug), ...licenceFor(slug, 'R', ++restaurantNo, area), ...ownerFor(n), ...contact(slug), locationSource: 'AREA', verificationStatus: status, dailyCapacity: null, serviceRadiusKm: null });
     await managerFor(slug, { ...org, menu }, 'DONOR', 'RESTAURANT');
   }
   for (const [slug, name, area, address, status] of MARQUEES_CATERERS) {
-    const org = await upsertOrg(client, { name, type: 'MARQUEE_CATERER', address, ...locate(area, slug), ...licenceFor(slug, 'M', ++marqueeNo), ...contact(slug), verificationStatus: status, dailyCapacity: null, serviceRadiusKm: null });
+    const org = await upsertOrg(client, { name, type: 'MARQUEE_CATERER', address, ...locate(area, slug), ...licenceFor(slug, 'M', ++marqueeNo, area), ...ownerFor(n), ...contact(slug), locationSource: 'AREA', verificationStatus: status, dailyCapacity: null, serviceRadiusKm: null });
     await managerFor(slug, { ...org, menu: 'marquee' }, 'DONOR', 'MARQUEE_CATERER');
   }
   for (const [slug, name, area, address, status, capacity, radius, ngoType, beneficiaries, showInDirectory] of NGOS) {
     const description = `Collects surplus cooked food from licensed restaurants and caterers and serves meals to people in need around ${findArea(area).name} (up to about ${radius} km).`;
-    const org = await upsertOrg(client, { name, type: 'NGO', ngoType, beneficiaries, showInDirectory, address, ...locate(area, slug), ...contact(slug), description, verificationStatus: status, dailyCapacity: capacity, serviceRadiusKm: radius });
+    const org = await upsertOrg(client, { name, type: 'NGO', ngoType, beneficiaries, showInDirectory, address, ...locate(area, slug), ...contact(slug), locationSource: 'AREA', description, verificationStatus: status, dailyCapacity: capacity, serviceRadiusKm: radius });
     await managerFor(slug, org, 'NGO', null);
   }
 
@@ -159,6 +180,12 @@ async function seedBase(client, passwordHash) {
       availability: rider.availability,
       serviceArea: rider.area ? findArea(rider.area).name : null,
       approvalStatus: rider.blocked ? 'REJECTED' : approved ? 'VERIFIED' : 'PENDING',
+      // The admin's first check (CNIC, name, driving licence, vehicle papers)
+      adminCheckStatus: rider.blocked ? 'REJECTED' : rider.adminPending ? 'PENDING' : 'VERIFIED',
+      adminCheckedAt: rider.adminPending ? null : new Date(Date.now() - 31 * DAY_MS),
+      adminRejectionCode: rider.blocked ? 'BAD_CUSTOMER_EXPERIENCE' : null,
+      adminRejectionNote: rider.blocked ? 'Repeated complaints about this rider. Three no-shows.' : null,
+      drivingLicenceNumber: `DL-DEMO-${String(i + 1).padStart(4, '0')}`, // FICTIONAL
       noShowCount: rider.noShows,
       cnicHash: cnicFingerprint(cnic),
       cnicLast4: cnic.slice(-4),
@@ -173,6 +200,9 @@ async function seedBase(client, passwordHash) {
     };
     const v = await client.volunteerProfile.upsert({ where: { userId: user.id }, update: profile, create: { userId: user.id, ...profile } });
     volunteers.push({ ...v, name: rider.name });
+    // The rider's vehicle (active); FICTIONAL registration number
+    await client.riderVehicle.deleteMany({ where: { volunteerId: v.id } });
+    await client.riderVehicle.create({ data: { volunteerId: v.id, type: rider.vehicle, maxServings: rider.capacity, registrationNumber: `DEMO-${100 + i}`, isActive: true } });
 
     for (const [k, [slug, status, reason]] of rider.orgs.entries()) {
       const org = orgs[slug];
@@ -185,6 +215,7 @@ async function seedBase(client, passwordHash) {
         status,
         decisionReason: reason ?? null,
         cnicCheckedAt: accepted ? decidedAt : null,
+        termsAcceptedAt: accepted ? decidedAt : null,
         decidedById: decidedAt ? org.managerId : null,
         appliedAt,
         decidedAt: status === 'SUSPENDED' ? suspendedAt : decidedAt,
@@ -266,31 +297,31 @@ async function seedEvents(client, orgs) {
     return event;
   };
   const now = Date.now();
-  const past = await plan(orgs['serena-hotel'], { name: 'Corporate Annual Dinner', date: new Date(now - 3 * 24 * HOUR), venue: 'Serena Hotel Islamabad, Grand Ballroom', expectedGuests: 450, servingsPerGuest: 1.2, status: 'CONFIRMED' }, [300, 220, 400]);
-  const today = await plan(orgs['islamabad-club'], { name: 'Wedding Reception (Walima)', date: new Date(now - 5 * HOUR), venue: 'Islamabad Club Lawn', expectedGuests: 600, servingsPerGuest: 1.1, status: 'COMPLETED' }, [400, 300, 500]);
-  const upcoming = await plan(orgs['marriott-islamabad'], { name: 'Tech Conference Lunch', date: new Date(now + 5 * 24 * HOUR), venue: 'Islamabad Marriott Hotel, Margalla Hall', expectedGuests: 300, servingsPerGuest: 1.0, status: 'PLANNED' }, [200, 150, 250]);
-  const marquee = await plan(orgs['park-road-banquet'], { name: 'Wedding Baraat Dinner', date: new Date(now + 2 * 24 * HOUR), venue: 'Park Road Banquet Hall, Hall A', expectedGuests: 800, servingsPerGuest: 1.1, status: 'PLANNED' }, [500, 400, 600]);
-  const e11 = await plan(orgs['monal-marquee'], { name: 'Mehndi Night', date: new Date(now + 3 * 24 * HOUR), venue: 'Monal Marquee, E-11', expectedGuests: 500, servingsPerGuest: 1.0, status: 'PLANNED' }, [350, 250, 400]);
+  const past = await plan(orgs['serena-hotel'], { eventType: 'CORPORATE', name: 'Corporate Annual Dinner', date: new Date(now - 3 * 24 * HOUR), venue: 'Serena Hotel Islamabad, Grand Ballroom', expectedGuests: 450, servingsPerGuest: 1.2, status: 'CONFIRMED' }, [300, 220, 400]);
+  const today = await plan(orgs['islamabad-club'], { eventType: 'WALIMA', name: 'Wedding Reception (Walima)', date: new Date(now - 5 * HOUR), venue: 'Islamabad Club Lawn', expectedGuests: 600, servingsPerGuest: 1.1, status: 'COMPLETED' }, [400, 300, 500]);
+  const upcoming = await plan(orgs['marriott-islamabad'], { eventType: 'CONFERENCE', name: 'Tech Conference Lunch', date: new Date(now + 5 * 24 * HOUR), venue: 'Islamabad Marriott Hotel, Margalla Hall', expectedGuests: 300, servingsPerGuest: 1.0, status: 'PLANNED' }, [200, 150, 250]);
+  const marquee = await plan(orgs['park-road-banquet'], { eventType: 'BARAAT', name: 'Wedding Baraat Dinner', date: new Date(now + 2 * 24 * HOUR), venue: 'Park Road Banquet Hall, Hall A', expectedGuests: 800, servingsPerGuest: 1.1, status: 'PLANNED' }, [500, 400, 600]);
+  const e11 = await plan(orgs['monal-marquee'], { eventType: 'MEHNDI', name: 'Mehndi Night', date: new Date(now + 3 * 24 * HOUR), venue: 'Monal Marquee, E-11', expectedGuests: 500, servingsPerGuest: 1.0, status: 'PLANNED' }, [350, 250, 400]);
   // More events across E-11, the Expressway, Bahria Town, DHA and Shakarparian.
-  // [organisation slug, event name, offset from now, venue, guests, servings per guest, status]
+  // [organisation slug, event type, event name, offset from now, venue, guests, servings per guest, status]
   const DAY = 24 * HOUR;
   const more = [
-    ['zarrar-banquet', 'Wedding Walima', -6 * HOUR, 'Zarrar Banquet Hall, DHA Phase 2', 500, 1.1, 'COMPLETED'],
-    ['capital-banquet', 'Corporate Dinner', -4 * HOUR, 'Capital Banquet & Marquee, DHA Phase 2', 300, 1.0, 'COMPLETED'],
-    ['bahria-grand-hall', 'School Annual Dinner', -1 * DAY, 'Bahria Grand Hall, Bahria Town Phase 7', 350, 1.0, 'COMPLETED'],
-    ['margalla-grande', 'Wedding Walima', -3 * HOUR, 'Margalla Grande, E-11', 450, 1.0, 'COMPLETED'],
-    ['monal-marquee', 'Wedding Baraat', -2 * HOUR, 'Monal Marquee, E-11', 400, 1.0, 'COMPLETED'],
-    ['aura-grande', 'Engagement Ceremony (Mangni)', -2 * DAY, 'Aura Grande Complex, E-11', 400, 1.0, 'COMPLETED'],
-    ['rubaish-marquee', 'Wedding Mehndi', 1 * DAY, 'Rubaish Marquee, Bahria Town Phase 7', 450, 1.0, 'PLANNED'],
-    ['fortress-marquee', 'Wedding Baraat', 4 * DAY, 'Fortress Marquee, Islamabad Expressway', 700, 1.1, 'PLANNED'],
-    ['empire-marquee', 'Birthday Banquet', 6 * DAY, 'Empire Marquee, Islamabad Expressway', 200, 1.0, 'PLANNED'],
-    ['pak-china-centre', 'Food Festival Lunch', 7 * DAY, 'Pak-China Friendship Centre, Shakarparian', 600, 1.0, 'PLANNED'],
-    ['taj-marquee', 'Valima Reception', 9 * DAY, 'Taj Marquee, E-11', 550, 1.1, 'PLANNED'],
+    ['zarrar-banquet', 'WALIMA', 'Wedding Walima', -6 * HOUR, 'Zarrar Banquet Hall, DHA Phase 2', 500, 1.1, 'COMPLETED'],
+    ['capital-banquet', 'CORPORATE', 'Corporate Dinner', -4 * HOUR, 'Capital Banquet & Marquee, DHA Phase 2', 300, 1.0, 'COMPLETED'],
+    ['bahria-grand-hall', 'EDUCATIONAL', 'School Annual Dinner', -1 * DAY, 'Bahria Grand Hall, Bahria Town Phase 7', 350, 1.0, 'COMPLETED'],
+    ['margalla-grande', 'WALIMA', 'Wedding Walima', -3 * HOUR, 'Margalla Grande, E-11', 450, 1.0, 'COMPLETED'],
+    ['monal-marquee', 'BARAAT', 'Wedding Baraat', -2 * HOUR, 'Monal Marquee, E-11', 400, 1.0, 'COMPLETED'],
+    ['aura-grande', 'ENGAGEMENT', 'Engagement Ceremony (Mangni)', -2 * DAY, 'Aura Grande Complex, E-11', 400, 1.0, 'COMPLETED'],
+    ['rubaish-marquee', 'MEHNDI', 'Wedding Mehndi', 1 * DAY, 'Rubaish Marquee, Bahria Town Phase 7', 450, 1.0, 'PLANNED'],
+    ['fortress-marquee', 'BARAAT', 'Wedding Baraat', 4 * DAY, 'Fortress Marquee, Islamabad Expressway', 700, 1.1, 'PLANNED'],
+    ['empire-marquee', 'BIRTHDAY', 'Birthday Banquet', 6 * DAY, 'Empire Marquee, Islamabad Expressway', 200, 1.0, 'PLANNED'],
+    ['pak-china-centre', 'GOVERNMENT', 'Food Festival Lunch', 7 * DAY, 'Pak-China Friendship Centre, Shakarparian', 600, 1.0, 'PLANNED'],
+    ['taj-marquee', 'WALIMA', 'Valima Reception', 9 * DAY, 'Taj Marquee, E-11', 550, 1.1, 'PLANNED'],
   ];
   const extra = {};
-  for (const [slug, name, offset, venue, guests, perGuest, status] of more) {
+  for (const [slug, eventType, name, offset, venue, guests, perGuest, status] of more) {
     const servings = [0.9, 0.6, 0.7].map((f) => Math.round(guests * f));
-    extra[slug] = await plan(orgs[slug], { name, date: new Date(now + offset), venue, expectedGuests: guests, servingsPerGuest: perGuest, status }, servings);
+    extra[slug] = await plan(orgs[slug], { eventType, name, date: new Date(now + offset), venue, expectedGuests: guests, servingsPerGuest: perGuest, status }, servings);
   }
   return { past, today, upcoming, marquee, e11, ...extra };
 }
@@ -346,10 +377,18 @@ async function pastRescue(client, ctx, { daysAgo, donor, ngo, volunteer, categor
         allocationId: allocation.id, collectorType: selfCollect ? 'NGO' : 'VOLUNTEER', volunteerId: selfCollect ? null : volunteer.id,
         otpNonce: nonce, pickupOtpHash: hashOtp(deriveOtp(nonce, 'PICKUP')), deliveryOtpHash: hashOtp(deriveOtp(nonce, 'DELIVERY')),
         otpExpiresAt: safeUntil, claimDeadline: at(80), status: outcome === 'DELIVERED' ? 'DELIVERED' : 'CANCELLED', createdAt: at(30),
+        claimedAt: selfCollect ? at(30) : at(40),
+        // Rider fare for a completed ride (straight-line estimate in the seed); older rides already paid
+        ...(outcome === 'DELIVERED' && !selfCollect
+          ? (() => {
+              const km = Math.round(haversineKm(loc.latitude, loc.longitude, ngo.latitude, ngo.longitude) * 10) / 10;
+              return { rideDistanceKm: km, fareRs: fareForKm(km), farePaidAt: daysAgo > 3 ? at(24 * 60) : null };
+            })()
+          : {}),
       },
     });
     const collectorUserId = selfCollect ? ngo.managerId : volunteer.userId;
-    await client.handoverRecord.create({ data: { taskId: task.id, type: 'PICKUP', quantity: outcome === 'DELIVERED' ? qty : qty, recordedById: collectorUserId, recordedAt: at(70) } });
+    await client.handoverRecord.create({ data: { taskId: task.id, type: 'PICKUP', quantity: qty, giverQuantity: qty, receiverQuantity: qty, recordedById: collectorUserId, recordedAt: at(70) } });
     h.push(
       ['ALLOCATION', allocation.id, 'PROPOSED', 'ACCEPTED', selfCollect ? 'Accepted (NGO will self-collect)' : 'Accepted', 30, ngo.managerId],
       ['TASK', task.id, null, selfCollect ? 'CLAIMED' : 'OPEN', selfCollect ? 'NGO self-collect' : 'Waiting for a volunteer', 30, ngo.managerId],
@@ -360,7 +399,7 @@ async function pastRescue(client, ctx, { daysAgo, donor, ngo, volunteer, categor
       ['ALLOCATION', allocation.id, 'ACCEPTED', 'PICKED_UP', `Picked up ${qty} servings`, 70, collectorUserId],
     );
     if (outcome === 'DELIVERED') {
-      await client.handoverRecord.create({ data: { taskId: task.id, type: 'DELIVERY', quantity: delivered, recordedById: collectorUserId, recordedAt: at(105) } });
+      await client.handoverRecord.create({ data: { taskId: task.id, type: 'DELIVERY', quantity: delivered, giverQuantity: delivered, receiverQuantity: delivered, recordedById: collectorUserId, recordedAt: at(105) } });
       const lostNote = partial ? ` (${partial} servings lost on the way)` : '';
       h.push(
         ['TASK', task.id, 'PICKED_UP', 'DELIVERED', `Delivery verified by code${lostNote}`, 105, collectorUserId],
@@ -412,7 +451,7 @@ async function seedPastRescues(client, { orgs, volunteers, events }, categoryByN
   await pastRescue(client, ctx, {
     daysAgo: 3, r, eventId: events.past.id, outcome: 'DELIVERED',
     donor: { org: serena, userId: serena.managerId, dish: 'Corporate dinner leftovers: chicken qorma, pulao and naan' },
-    ngo: orgs['edhi-foundation'], volunteer: vols[0], category: categoryByName['Cooked meals'], qty: 120,
+    ngo: orgs['edhi-foundation'], volunteer: vols[0], category: categoryByName['Qorma and salan'], qty: 120,
   });
   return ctx.counts;
 }
@@ -489,10 +528,10 @@ async function seedCurrent(client, { orgs, events }, categoryByName) {
 
   // Leftovers from events that finished today: two in DHA, two weddings in E-11 (event listings)
   const eventListingSpecs = [
-    ['zarrar-banquet', 'Walima leftovers: chicken qorma and naan', 'Cooked meals', 40, 3],
-    ['capital-banquet', 'Corporate dinner leftovers: mutton qorma and rice', 'Cooked meals', 35, 2],
-    ['margalla-grande', 'Walima leftovers: chicken biryani', 'Rice and biryani', 110, 2],
-    ['monal-marquee', 'Baraat leftovers: mutton pulao', 'Rice and biryani', 80, 1.5],
+    ['zarrar-banquet', 'Walima leftovers: chicken qorma and naan', 'Qorma and salan', 40, 3],
+    ['capital-banquet', 'Corporate dinner leftovers: mutton qorma and rice', 'Qorma and salan', 35, 2],
+    ['margalla-grande', 'Walima leftovers: chicken biryani', 'Biryani and pulao', 110, 2],
+    ['monal-marquee', 'Baraat leftovers: mutton pulao', 'Biryani and pulao', 80, 1.5],
   ];
   for (const [slug, description, catName, qty, hoursAgo] of eventListingSpecs) {
     const org = orgs[slug];
@@ -559,8 +598,7 @@ async function seedCurrent(client, { orgs, events }, categoryByName) {
     for (const [listingKey, qty] of parts) {
       const listing = listingBySlug[listingKey];
       if (!listing || !request) throw new Error('Seed pool data is wrong: ' + ngoSlug + ' / ' + listingKey);
-      // Accepted 20 minutes ago, so the riders' 15-minute priority window has passed and every
-      // rider can see the seeded trips straight after a reseed
+      // Accepted 20 minutes ago (each NGO's own riders see the trip at once)
       const proposedAt = new Date(now - 30 * MIN);
       const acceptedAt = new Date(now - 20 * MIN);
       const others = parts.length - 1;
@@ -571,12 +609,9 @@ async function seedCurrent(client, { orgs, events }, categoryByName) {
           score: 75 + parts.length * 3, explanation: kind === 'full meal' ? 'Part of a full meal for ' + ngo.name + ': rice, kababs and naan from three nearby kitchens, collected in one trip' : 'Pooled with ' + others + ' other nearby donor' + (others > 1 ? 's' : '') + ' to fill one larger request',
         },
       });
-      const nonce = newNonce();
+      // New-style task: no codes until the rider presses "I have arrived"
       const task = await client.rescueTask.create({
-        data: {
-          allocationId: allocation.id, collectorType: 'VOLUNTEER', status: 'OPEN', otpNonce: nonce, createdAt: acceptedAt,
-          pickupOtpHash: hashOtp(deriveOtp(nonce, 'PICKUP')), deliveryOtpHash: hashOtp(deriveOtp(nonce, 'DELIVERY')), otpExpiresAt: listing.safeUntil,
-        },
+        data: { allocationId: allocation.id, collectorType: 'VOLUNTEER', status: 'OPEN', otpNonce: newNonce(), createdAt: acceptedAt, otpExpiresAt: listing.safeUntil },
       });
       await client.statusHistory.createMany({
         data: [

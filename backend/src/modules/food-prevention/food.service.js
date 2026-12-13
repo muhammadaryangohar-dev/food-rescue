@@ -12,7 +12,8 @@
 import { prisma } from '../../lib/prisma.js';
 import { badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
 import { pkToday } from '../../lib/time.js';
-import { weekdayForecast, lookbackDates, surplusWarning, preventedServings, wasteRatio } from './forecast.js';
+import { surplusWarning, preventedServings, wasteRatio } from './forecast.js';
+import { predictDemand, exceptionIndex, builtInSpecialDays } from './demand.js';
 
 export const PLAN_AHEAD_DAYS = 7;
 export const ACTUALS_EDIT_DAYS = 2;
@@ -58,6 +59,11 @@ export async function createItem(user, { name, categoryId }) {
   const orgId = ownOrgId(user);
   const category = await prisma.foodCategory.findUnique({ where: { id: categoryId } });
   if (!category) throw badRequest('Unknown food category');
+  // Restaurants and marquees have separate category lists (change list item 43)
+  const wanted = user.donorType === 'MARQUEE_CATERER' ? 'EVENT' : 'RESTAURANT';
+  if (user.role === 'DONOR' && category.scope !== 'ALL' && category.scope !== wanted) {
+    throw badRequest(wanted === 'EVENT' ? `${category.name} is a restaurant category. Marquees choose from the event food categories.` : `${category.name} is an event (marquee) category. Choose a restaurant category.`);
+  }
   const exists = await prisma.foodItem.findUnique({ where: { organisationId_name: { organisationId: orgId, name } } });
   if (exists) throw conflict(`You already have a menu item called "${name}"`);
   return prisma.foodItem.create({ data: { organisationId: orgId, name, categoryId }, include: { category: true } });
@@ -72,14 +78,33 @@ async function loadOwnItem(user, foodItemId) {
 
 // ---------------------------------------------------------------- forecast
 
-async function forecastsFor(itemIds, date) {
+const HISTORY_DAYS = 120;
+
+/** Exception days for a restaurant around a date: its own, platform-wide and built-in. */
+async function exceptionsFor(organisationId, from, to) {
+  const recorded = await prisma.demandException.findMany({
+    where: { date: { gte: from, lte: to }, OR: [{ organisationId }, { organisationId: null }] },
+  });
+  const years = [...new Set([from.getUTCFullYear(), to.getUTCFullYear()])];
+  return exceptionIndex(recorded, years);
+}
+
+/**
+ * Forecast for each item on a day: Member 2's weekday forecast as the base, adjusted for
+ * exception days, weekday/weekend, season and the bakery case (demand.js).
+ * items: [{ id, organisationId, category: { name } }]
+ */
+async function forecastsFor(items, date) {
+  if (!items.length) return new Map();
+  const from = new Date(date.getTime() - HISTORY_DAYS * DAY_MS);
   const history = await prisma.dailyFoodRecord.findMany({
-    where: { foodItemId: { in: itemIds }, date: { in: lookbackDates(date) } },
+    where: { foodItemId: { in: items.map((i) => i.id) }, date: { gte: from, lt: date } },
     select: { foodItemId: true, date: true, sold: true, soldOut: true },
   });
-  const byItem = new Map(itemIds.map((id) => [id, []]));
+  const byItem = new Map(items.map((i) => [i.id, []]));
   for (const h of history) byItem.get(h.foodItemId).push(h);
-  return new Map(itemIds.map((id) => [id, weekdayForecast(date, byItem.get(id))]));
+  const exceptions = await exceptionsFor(items[0].organisationId, from, date);
+  return new Map(items.map((i) => [i.id, predictDemand(date, byItem.get(i.id), exceptions, i.category?.name)]));
 }
 
 /** Forecast for every menu item on a date (default: today in Pakistan), with that day's record. */
@@ -88,18 +113,22 @@ export async function getForecast(user, { date, organisationId } = {}) {
   const orgId = ownOrgId(user, organisationId);
   const day = date ? toDateOnly(date) : pkToday();
   const items = await prisma.foodItem.findMany({ where: { organisationId: orgId }, include: { category: true }, orderBy: { name: 'asc' } });
-  const forecasts = await forecastsFor(items.map((i) => i.id), day);
+  const forecasts = await forecastsFor(items, day);
+  const todays = (await exceptionsFor(orgId, day, day)).get(dateLabel(day)) ?? [];
   const records = await prisma.dailyFoodRecord.findMany({ where: { foodItemId: { in: items.map((i) => i.id) }, date: day } });
   const recordByItem = new Map(records.map((r) => [r.foodItemId, r]));
   return {
     date: dateLabel(day),
     weekday: day.toLocaleDateString('en-GB', { weekday: 'long', timeZone: 'UTC' }),
+    exceptions: todays.map((e) => ({ kind: e.kind, label: e.label })),
     items: items.map((item) => {
       const f = forecasts.get(item.id);
       const rec = recordByItem.get(item.id);
       return {
         foodItem: { id: item.id, name: item.name, category: item.category.name },
         forecast: f.forecast,
+        baseForecast: f.baseForecast,
+        factors: f.factors,
         basedOn: f.basedOn.map((b) => ({ ...b, date: dateLabel(b.date) })),
         note: f.note,
         record: rec ? recordView(rec) : null,
@@ -125,7 +154,7 @@ export async function savePlan(user, { foodItemId, date, planned }) {
       code: 'PLAN_LOCKED',
     });
   }
-  const f = (await forecastsFor([foodItemId], day)).get(foodItemId);
+  const f = (await forecastsFor([item], day)).get(foodItemId);
   const record = await prisma.dailyFoodRecord.create({ data: { foodItemId, date: day, planned, forecastShown: f.forecast } });
   return { foodItem: { id: item.id, name: item.name }, forecast: f.forecast, note: f.note, record: recordView(record) };
 }
@@ -260,4 +289,52 @@ export function summariseRecords(records, { from, to, donated = new Map() }) {
     perItem: [...perItem.values()].map((t) => ({ ...t, wasteRatio: wasteRatio(t.wasted, t.prepared) })).sort((a, b) => b.wasted - a.wasted),
     weekly: [...perWeek.values()].map(withNet).sort((a, b) => a.weekStarting.localeCompare(b.weekStarting)),
   };
+}
+
+// ---------------------------------------------------------------- exception days (item 55)
+
+/** Exception days in a date range (default: the next 30 days): own, platform-wide and built-in. */
+export async function listExceptions(user, { from, to, organisationId } = {}) {
+  const orgId = user.role === 'ADMIN' ? organisationId ?? null : ownOrgId(user);
+  const start = from ? toDateOnly(from) : pkToday();
+  const end = to ? toDateOnly(to) : new Date(start.getTime() + 30 * DAY_MS);
+  const recorded = await prisma.demandException.findMany({
+    where: { date: { gte: start, lte: end }, ...(orgId ? { OR: [{ organisationId: orgId }, { organisationId: null }] } : {}) },
+    orderBy: { date: 'asc' },
+  });
+  const builtIn = [];
+  for (let y = start.getUTCFullYear(); y <= end.getUTCFullYear(); y++) {
+    for (const d of builtInSpecialDays(y)) if (d.date >= dateLabel(start) && d.date <= dateLabel(end)) builtIn.push(d);
+  }
+  return {
+    from: dateLabel(start),
+    to: dateLabel(end),
+    exceptions: [
+      ...recorded.map((e) => ({ id: e.id, date: dateLabel(e.date), kind: e.kind, label: e.label, upliftPercent: e.upliftPercent, allRestaurants: e.organisationId === null, builtIn: false })),
+      ...builtIn,
+    ].sort((a, b) => a.date.localeCompare(b.date)),
+  };
+}
+
+/**
+ * Record a day with unusual demand. A restaurant records it for itself; an admin can record
+ * it for every restaurant (allRestaurants). The forecast learns its effect over time.
+ */
+export async function addException(user, { date, kind, label, upliftPercent, allRestaurants = false }) {
+  if (allRestaurants && user.role !== 'ADMIN') throw forbidden('Only an administrator can add a day for every restaurant');
+  const organisationId = allRestaurants ? null : ownOrgId(user);
+  if (organisationId) requireRestaurant(user);
+  const day = toDateOnly(date);
+  const existing = await prisma.demandException.findFirst({ where: { organisationId, date: day, kind } });
+  if (existing) throw conflict(`This day is already recorded as ${kind.toLowerCase().replace('_', ' ')} (${existing.label})`);
+  const row = await prisma.demandException.create({ data: { organisationId, date: day, kind, label, upliftPercent: upliftPercent ?? null, createdById: user.id } });
+  return { ...row, date: dateLabel(row.date) };
+}
+
+export async function removeException(user, id) {
+  const row = await prisma.demandException.findUnique({ where: { id } });
+  if (!row) throw notFound('Exception day');
+  if (user.role !== 'ADMIN' && row.organisationId !== user.organisationId) throw forbidden('This exception day is not yours');
+  await prisma.demandException.delete({ where: { id } });
+  return { removed: id };
 }

@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Activity, Bike, ClipboardList, Gauge, ListChecks, PackageSearch, Plus, Truck } from 'lucide-react';
-import { allocationApi, listingApi, reliabilityApi, requestApi, taskApi } from '../../api/index.js';
+import { allocationApi, listingApi, publicApi, reliabilityApi, requestApi, riderApi, taskApi } from '../../api/index.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useAction } from '../../context/ToastContext.jsx';
 import { useApi, useTitle } from '../../hooks/useApi.js';
@@ -47,6 +47,7 @@ function IncomingList({ tasks }) {
         >
           <Status value={t.status} label={t.status === 'OPEN' ? 'No rider yet' : undefined} />
           <Urgency hoursLeft={t.hoursLeft} nearExpiry={t.nearExpiry} />
+          {t.handoverStep === 'AT_NGO' && <Tag tone="warn">Rider is here: read the code</Tag>}
         </HandoverRow>
       ))}
     </ul>
@@ -55,7 +56,7 @@ function IncomingList({ tasks }) {
 
 const incoming = (tasks) => tasks.filter((t) => ['OPEN', 'CLAIMED', 'PICKED_UP', 'LOCKED'].includes(t.status));
 
-const codeHint = <p className="border-line text-ink-soft border-t px-4 py-2.5 text-[0.82rem] sm:px-5">Say a delivery code only after that food has arrived.</p>;
+const codeHint = <p className="border-line text-ink-soft border-t px-4 py-2.5 text-[0.82rem] sm:px-5">A delivery code appears when the rider presses "I have arrived" at your door. Read it to them after checking the food; it lasts 10 minutes.</p>;
 
 export function NgoOverview() {
   useTitle('Overview');
@@ -373,9 +374,11 @@ function MatchDecisions({ requestId, base }) {
                 <li key={d.listing.id} className="p-4 sm:px-5">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div><p className="font-semibold">{d.listing.description}</p><p className="text-sm text-ink-soft">{d.listing.category} · {d.listing.area} · safe until {dateTime(d.listing.safeUntil)}</p></div>
-                    <Tag tone={d.offer ? 'good' : d.eligible ? 'info' : 'neutral'}>{d.offer ? 'Offered' : d.eligible ? 'Eligible' : 'Not eligible'}</Tag>
+                    {/* The badge follows the server's status, so it always agrees with the text (item 26) */}
+                    <Status value={d.status ?? (d.offer ? 'OFFERED' : d.eligible ? 'ELIGIBLE' : 'NOT_OFFERED')} />
                   </div>
                   <p className="mt-2">{d.summary}</p>
+                  {d.previousOffer && <p className="text-ink-soft text-sm">An earlier offer of this food was {d.previousOffer.status.toLowerCase()}.</p>}
                   {d.scoreBreakdown && (
                     <details className="mt-2"><summary className="cursor-pointer text-sm font-semibold text-green">Score breakdown</summary><div className="mt-3 max-w-md"><ScoreBreakdown breakdown={d.scoreBreakdown} score={d.score} /></div></details>
                   )}
@@ -449,7 +452,7 @@ export function Deliveries() {
   const [tab, setTab] = useState('incoming');
   return (
     <>
-      <PageHeader title="Deliveries" description="Food on its way to you. Give the delivery code only after the food has arrived and you have checked it." />
+      <PageHeader title="Deliveries" description="Food on its way to you. The delivery code appears when the rider arrives; read it to them, then confirm how many servings you received." />
       <Async query={query} loadingLabel="Loading deliveries">
         {(all) => {
           const current = incoming(all);
@@ -463,6 +466,7 @@ export function Deliveries() {
                   { header: 'Food', cell: (t) => <Link className="link" to={`/ngo/tasks/${t.id}`}>{t.allocation.listing.description}</Link> },
                   { header: 'Donor', cell: (t) => t.allocation.listing.organisation?.name },
                   { header: 'Servings', align: 'right', cell: (t) => t.handovers.find((h) => h.type === 'DELIVERY')?.quantity ?? 0 },
+                  { header: 'Your count', cell: (t) => { const d = t.handovers.find((h) => h.type === 'DELIVERY'); return !d ? '-' : d.receiverQuantity !== null ? d.receiverQuantity : <Link className="link" to={`/ngo/tasks/${t.id}`}>Confirm count</Link>; } },
                   { header: 'Collected by', cell: (t) => (t.collectorType === 'NGO' ? 'Your team' : t.volunteer?.name ?? '-') },
                   { header: 'Result', cell: (t) => <Status value={t.allocation.status} /> },
                 ]} />
@@ -470,6 +474,76 @@ export function Deliveries() {
             </>
           );
         }}
+      </Async>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- rider pay (item 25)
+
+export function RiderPayouts() {
+  useTitle('Rider pay');
+  const [paid, setPaid] = useState('false');
+  const query = useApi(() => riderApi.payouts(paid === 'all' ? undefined : paid === 'true'), [paid]);
+  const [selected, setSelected] = useState([]);
+  const [run, pending] = useAction();
+  const toggle = (id) => setSelected((list) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]));
+  return (
+    <>
+      <PageHeader title="Rider pay" description="You pay your riders for every completed delivery, by distance. Mark rides as paid once you have paid them (outside the app)." />
+      <div className="mb-4"><Tabs value={paid} onChange={(v) => { setPaid(v); setSelected([]); }} options={[['false', 'To pay'], ['true', 'Paid'], ['all', 'All']]} /></div>
+      <Async query={query} loadingLabel="Loading rides">
+        {(data) => (
+          <>
+            <p className="mb-2">Still to pay: <strong>Rs {data.unpaidRs}</strong></p>
+            <p className="text-ink-soft mb-4 text-sm">{data.fareTable.map((x) => (x.toKm ? `${x.fromKm}-${x.toKm} km Rs ${x.rs}` : `over ${x.fromKm} km Rs ${x.rs} + Rs ${x.perExtraKm}/km`)).join(' · ')}</p>
+            <DataTable rows={data.rides} rowKey={(r) => r.taskId} empty={<EmptyState compact title="No rides here" />} columns={[
+              { header: '', cell: (r) => (!r.paid ? <input type="checkbox" aria-label={`Select ride ${r.taskId}`} checked={selected.includes(r.taskId)} onChange={() => toggle(r.taskId)} /> : null) },
+              { header: 'Rider', cell: (r) => r.rider ? `${r.rider.name}${r.rider.phone ? `, ${r.rider.phone}` : ''}` : '-' },
+              { header: 'Ride', cell: (r) => <Link className="link" to={`/ngo/tasks/${r.taskId}`}>{r.from} ({r.area})</Link> },
+              { header: 'Delivered', cell: (r) => dateTime(r.deliveredAt) },
+              { header: 'Distance', align: 'right', cell: (r) => (r.distanceKm == null ? '-' : `${r.distanceKm} km`) },
+              { header: 'Fare', align: 'right', cell: (r) => `Rs ${r.fareRs}` },
+              { header: 'Status', cell: (r) => (r.paid ? <Tag tone="good">Paid</Tag> : <Tag tone="warn">To pay</Tag>) },
+            ]} />
+            {selected.length > 0 && (
+              <Button className="mt-4" loading={!!pending} onClick={() => run(() => riderApi.markPaid(selected), { success: (r) => `Rs ${r.totalRs} marked as paid for ${r.paid} ride(s).`, onDone: async () => { setSelected([]); await query.reload(); } })}>
+                Mark {selected.length} ride(s) as paid
+              </Button>
+            )}
+          </>
+        )}
+      </Async>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- registered restaurants (item 21)
+
+export function RegisteredRestaurants() {
+  useTitle('Restaurants');
+  const { user } = useAuth();
+  const [type, setType] = useState('');
+  const [search, setSearch] = useState('');
+  const org = user.organisation;
+  const query = useApi(() => publicApi.restaurants({ type, q: search.trim() || undefined, lat: org?.latitude ?? undefined, lng: org?.longitude ?? undefined }), [type, search]);
+  return (
+    <>
+      <PageHeader title="Registered restaurants and marquees" description="Verified, licensed businesses that donate on FoodRescue, nearest first." />
+      <div className="mb-4 flex flex-wrap gap-2">
+        <SearchInput value={search} onChange={setSearch} placeholder="Search by name" />
+        <Select className="sm:!w-56" aria-label="Type" value={type} onChange={(e) => setType(e.target.value)} placeholder="Restaurants and marquees" options={[['RESTAURANT', 'Restaurants'], ['MARQUEE_CATERER', 'Marquees / caterers']]} />
+      </div>
+      <Async query={query} loadingLabel="Loading restaurants">
+        {(data) => (
+          <DataTable rows={data.restaurants} empty={<EmptyState compact title="No businesses match" />} columns={[
+            { header: 'Name', cell: (r) => r.name },
+            { header: 'Type', cell: (r) => (r.type === 'RESTAURANT' ? 'Restaurant' : 'Marquee / caterer') },
+            { header: 'Area', cell: (r) => `${r.area}${r.city ? `, ${r.city}` : ''}` },
+            { header: 'Distance', align: 'right', cell: (r) => (r.distanceKm == null ? '-' : `${r.distanceKm} km`) },
+            { header: 'Servings rescued', align: 'right', cell: (r) => r.servingsRescued },
+          ]} />
+        )}
       </Async>
     </>
   );
