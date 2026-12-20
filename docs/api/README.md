@@ -136,7 +136,7 @@ Fewer servings than expected, or a count different from the other side's, needs 
 
 ## Conventions
 
-- **Auth:** send `Authorization: Bearer <token>`. You get the token from `/auth/register` or `/auth/login`. It expires after `JWT_EXPIRES_IN` (default 1 day).
+- **Auth:** send `Authorization: Bearer <token>`. You get the token from `/auth/register` or `/auth/login`. It expires after `JWT_EXPIRES_IN` (default 1 day); admin tokens expire sooner, after `JWT_ADMIN_EXPIRES_IN` (default 2 hours), because an admin login left open on a shared computer is the riskiest.
 - **Format:** JSON in and out. Dates are ISO 8601 strings, for example `2026-11-26T14:30:00.000Z`. Quantities are whole servings.
 - **Errors:** every error has the same shape:
   ```json

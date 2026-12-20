@@ -18,7 +18,8 @@ export function passwordStamp(user) {
 }
 
 export function signToken(user) {
-  return jwt.sign({ sub: user.id, role: user.role, pws: passwordStamp(user) }, env.JWT_SECRET, { expiresIn: env.JWT_EXPIRES_IN });
+  const expiresIn = user.role === 'ADMIN' ? env.JWT_ADMIN_EXPIRES_IN : env.JWT_EXPIRES_IN;
+  return jwt.sign({ sub: user.id, role: user.role, pws: passwordStamp(user) }, env.JWT_SECRET, { expiresIn });
 }
 
 /**

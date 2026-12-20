@@ -11,6 +11,9 @@ const schema = z
     DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
     JWT_SECRET: z.string().min(16, 'JWT_SECRET must be at least 16 characters'),
     JWT_EXPIRES_IN: z.string().default('1d'),
+    // Admins can approve accounts and see full CNIC numbers, so a login left open on a
+    // shared computer is riskier for them: their sessions end sooner than everyone else's.
+    JWT_ADMIN_EXPIRES_IN: z.string().default('2h'),
     CLIENT_URL: z.string().default('http://localhost:5173'),
     // Secret used to derive the one-time pickup/delivery codes. It must be separate from
     // JWT_SECRET in production, so a leaked JWT secret cannot also forge handover codes.

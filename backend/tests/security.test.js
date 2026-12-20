@@ -42,6 +42,16 @@ describe('changing the password logs out every other session', () => {
   });
 });
 
+describe('admin sessions end sooner', () => {
+  const lifetime = (token) => { const p = jwt.decode(token); return p.exp - p.iat; };
+
+  it('an admin token lasts 2 hours, other roles keep the normal lifetime', async () => {
+    expect(env.JWT_ADMIN_EXPIRES_IN).toBe('2h');
+    expect(lifetime(await login('admin@foodrescue.test'))).toBe(2 * 3600);
+    expect(lifetime(await login('ngo@foodrescue.test'))).not.toBe(2 * 3600);
+  });
+});
+
 describe('OTP secret rules', () => {
   const base = { DATABASE_URL: 'postgresql://x/y', JWT_SECRET: 'j'.repeat(40) };
 
