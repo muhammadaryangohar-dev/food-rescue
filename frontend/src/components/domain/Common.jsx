@@ -59,7 +59,7 @@ export function VerificationNotice() {
       action={
         <span className="flex flex-wrap gap-2">
           {user.role === 'VOLUNTEER' && <Link to="/rider/organisations" className="btn btn-quiet btn-sm">{t('My NGOs')}</Link>}
-          {user.role !== 'ADMIN' && <Link to={`${basePath(user)}/profile`} className="btn btn-quiet btn-sm">{t('Documents')}</Link>}
+          {user.role !== 'ADMIN' && <Link to={`${basePath(user)}/profile?section=${user.role === 'NGO' ? 'organisation' : 'documents'}`} className="btn btn-quiet btn-sm">{t('Documents')}</Link>}
           <Button variant="quiet" size="sm" onClick={refresh}><ShieldAlert size={15} aria-hidden />{t('Check again')}</Button>
         </span>
       }

@@ -8,6 +8,7 @@ import { createApp } from '../src/app.js';
 import { createAllocation, rejectAllocation } from '../src/modules/allocations/allocation.service.js';
 import { simulateExpiry } from '../src/modules/notifications-admin/admin.service.js';
 import { createListing } from '../src/modules/listings/listing.service.js';
+import { confirmLeftovers } from '../src/modules/events/event.service.js';
 import { NGOS } from '../prisma/seed-data/islamabad.js';
 
 // Seeded NGOs that should appear in the directory: verified and opted in
@@ -219,6 +220,37 @@ describe('a listing always belongs to the donor business', () => {
     await expect(createListing(caterer, { categoryId: 1, description: 'x', confirmedQuantity: 10, preparedAt: new Date(), safeUntil: inHours(5.25), collectionDeadline: inHours(2), safetyConfirmed: true })).rejects.toMatchObject({ status: 400 });
     const serena = await user('events@foodrescue.test');
     await expect(createListing(serena, { eventId: event.id, categoryId: 1, description: 'x', confirmedQuantity: 10, preparedAt: new Date(), safeUntil: inHours(5.25), collectionDeadline: inHours(2), safetyConfirmed: true })).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe('testing issue 6: event leftovers only within 24 hours', () => {
+  const food = (eventId, categoryId) => ({
+    eventId, categoryId, description: 'Biryani trays', confirmedQuantity: 20,
+    preparedAt: new Date(Date.now() - 30 * 60_000), safeUntil: inHours(5.25), collectionDeadline: inHours(2), safetyConfirmed: true,
+  });
+  const eventAt = async (caterer, hoursAgo, status = 'COMPLETED') => prisma.event.create({
+    data: { organisationId: caterer.organisationId, name: `Event ${hoursAgo}h ago`, date: new Date(Date.now() - hoursAgo * 3_600_000), venue: 'Hall A', expectedGuests: 100, status },
+  });
+
+  it('"Add a donation" takes an event from the last 24 hours, not an older or confirmed one', async () => {
+    const caterer = await user('caterer@foodrescue.test');
+    const qorma = await prisma.foodCategory.findUnique({ where: { name: 'Qorma and salan' } });
+    const recent = await eventAt(caterer, 3);
+    expect((await createListing(caterer, food(recent.id, qorma.id))).eventId).toBe(recent.id);
+    const old = await eventAt(caterer, 25);
+    await expect(createListing(caterer, food(old.id, qorma.id))).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/within 24 hours/) });
+    const confirmed = await eventAt(caterer, 2, 'CONFIRMED');
+    await expect(createListing(caterer, food(confirmed.id, qorma.id))).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/already confirmed/) });
+  });
+
+  it('the event page refuses leftovers after 24 hours but can still close the event', async () => {
+    const caterer = await user('caterer@foodrescue.test');
+    const qorma = await prisma.foodCategory.findUnique({ where: { name: 'Qorma and salan' } });
+    const old = await eventAt(caterer, 30);
+    await expect(confirmLeftovers(caterer, old.id, { leftovers: [{ categoryId: qorma.id, description: 'Qorma trays', quantity: 20 }], safetyConfirmed: true }))
+      .rejects.toMatchObject({ status: 409, message: expect.stringMatching(/within 24 hours/) });
+    await confirmLeftovers(caterer, old.id, { leftovers: [] });
+    expect((await prisma.event.findUnique({ where: { id: old.id } })).status).toBe('CONFIRMED');
   });
 });
 

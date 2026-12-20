@@ -12,6 +12,7 @@ import { basePath } from '../../lib/routes.js';
 import { changedFields, listingBody } from '../../lib/payloads.js';
 import { date, dateTime, fromLocalInput, toLocalInput } from '../../lib/format.js';
 import { isWhole } from '../../lib/validate.js';
+import { leftoverWindowOpen } from '../../lib/constants.js';
 import {
   Async, Button, ButtonLink, Checkbox, ConfirmDialog, DataTable, EmptyState, Facts, Field, Figures, FormError, Input, Modal, Notice,
   PageHeader, QuantityBar, SearchInput, Select, Status, Tabs, Textarea, Urgency,
@@ -168,6 +169,8 @@ export function NewListing() {
   // Restaurants and marquees have separate category lists
   const categories = useCategories(caterer ? 'EVENT' : 'RESTAURANT');
   const events = useApi(() => eventApi.list(), [], { enabled: caterer });
+  // Only events that started in the last 24 hours and are not confirmed yet (the server checks again)
+  const openEvents = (events.data ?? []).filter((ev) => leftoverWindowOpen(ev));
   const [f, setF] = useState(() => ({ preparedAt: toLocalInput(), safetyConfirmed: false, otherLocation: false, address: '', area: '', latitude: null, longitude: null }));
   const [eventId, setEventId] = useState(params.get('event') ?? '');
   const [errors, setErrors] = useState({});
@@ -215,9 +218,10 @@ export function NewListing() {
         {caterer && (
           <Board title={t('The event')} icon={CalendarDays} tone="violet">
             <Field label={t('Which event is it from?')} error={errors.eventId} hint={t('Finished an event? Confirming its leftovers on the event page lists them all at once.')}>
-              <Select value={eventId} onChange={(e) => setEventId(e.target.value)} placeholder={events.loading ? t('Loading events…') : t('Choose an event')} options={(events.data ?? []).map((ev) => [String(ev.id), `${ev.name} (${date(ev.date)})`])} />
+              <Select value={eventId} onChange={(e) => setEventId(e.target.value)} placeholder={events.loading ? t('Loading events…') : t('Choose an event')} options={openEvents.map((ev) => [String(ev.id), `${ev.name} (${date(ev.date)})`])} />
             </Field>
             {events.data?.length === 0 && <p className="mt-2 text-sm">{t('You have no events yet.')} <Link className="link" to={`${base}/events/new`}>{t('Plan an event first')}</Link>.</p>}
+            {events.data?.length > 0 && openEvents.length === 0 && <p className="mt-2 text-sm">{t('Only events that started in the last 24 hours, and whose leftovers are not confirmed yet, can take a donation.')}</p>}
           </Board>
         )}
         <Board title={t('The food')} description={t('What it is and how many servings')} icon={UtensilsCrossed}>

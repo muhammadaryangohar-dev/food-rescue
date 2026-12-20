@@ -13,6 +13,7 @@ import { recordTransition, ENTITY } from '../../lib/history.js';
 import { badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
 import { createListingTx, collectionGap, warmNgoRoutes, timeWindows } from '../listings/listing.service.js';
 import { suggestedMenu, EVENT_TYPES } from './menus.js';
+import { leftoverWindowProblem } from './event.rules.js';
 import { triggerMatching } from '../matching/matching.trigger.js';
 
 const HOUR = 3_600_000;
@@ -179,6 +180,10 @@ export async function confirmLeftovers(user, id, { leftovers, safetyConfirmed })
     const e = await loadOwn(tx, user, id);
     if (e.status === 'CONFIRMED') throw conflict('Leftovers for this event are already confirmed');
     if (e.date > now) throw conflict('Leftovers can be confirmed only after the event has started');
+    // Same 24-hour window as "Add a donation". "No leftovers" (an empty list) can still
+    // close an older event, so it does not stay open forever.
+    const problem = leftovers.length > 0 ? leftoverWindowProblem(e, now) : null;
+    if (problem) throw conflict(problem);
 
     // Leftovers cannot be more than the food booked and planned for the event
     const total = leftovers.reduce((t, l) => t + l.quantity, 0);

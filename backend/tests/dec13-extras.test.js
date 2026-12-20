@@ -11,6 +11,7 @@ import { claimTask, confirmPickup, confirmDelivery, getTask, arrive } from '../s
 import { setVolunteerApproval } from '../src/modules/notifications-admin/admin.service.js';
 import { runSweep } from '../src/modules/allocations/sweep.service.js';
 import { fareForKm } from '../src/lib/fares.js';
+import { deriveOtp } from '../src/lib/otp.js';
 
 const app = createApp();
 const login = async (email) => (await request(app).post('/api/auth/login').send({ email, password: 'Password123' })).body.token;
@@ -109,14 +110,77 @@ describe('6 and 7. pooled trips: split by distance, paid once', () => {
     const claim = await request(app).post(`/api/tasks/trips/${rizqId}/claim`).set(auth(tok)).send({ taskIds: ids });
     expect(claim.status).toBe(200);
     const hassan = await user('volunteer@foodrescue.test');
-    for (const id of ids) {
-      await confirmPickup(hassan, id, { code: await arriveAndGetCode(hassan, id, 'PICKUP'), quantity: 20 });
-      await confirmDelivery(hassan, id, { code: await arriveAndGetCode(hassan, id, 'DROPOFF'), quantity: 20 });
-    }
+    for (const id of ids) await confirmPickup(hassan, id, { code: await arriveAndGetCode(hassan, id, 'PICKUP'), quantity: 20 });
+    // One arrival at the NGO makes one code for the whole trip (testing issue 7)
+    const code = await arriveAndGetCode(hassan, ids[0], 'DROPOFF');
+    const res = await request(app).post('/api/tasks/trips/deliver').set(auth(tok)).send({ code, items: ids.map((taskId) => ({ taskId, quantity: 20 })) });
+    expect(res.status).toBe(200);
     const tasks = await prisma.rescueTask.findMany({ where: { id: { in: ids } } });
+    expect(tasks.every((t) => t.status === 'DELIVERED')).toBe(true);
     expect(new Set(tasks.map((t) => t.tripKey)).size).toBe(1);
     const share = Math.round(fareForKm(tasks[0].tripKm) / 2);
     expect(tasks.map((t) => t.fareRs)).toEqual([share, share]);
+  });
+});
+
+describe('testing issue 7: one delivery code per pooled trip', () => {
+  const tripOfTwo = async () => {
+    const ids = await twoTasks('restaurant@foodrescue.test', 'kabul-restaurant@foodrescue.test'); // Blue Area + F-7
+    const tok = await login('volunteer@foodrescue.test');
+    const rizqId = (await user('ngo@foodrescue.test')).organisationId;
+    expect((await request(app).post(`/api/tasks/trips/${rizqId}/claim`).set(auth(tok)).send({ taskIds: ids })).status).toBe(200);
+    return { ids, tok, hassan: await user('volunteer@foodrescue.test') };
+  };
+
+  it('the NGO step waits until every stop is collected, then all stops share one code', async () => {
+    const { ids, hassan } = await tripOfTwo();
+    await confirmPickup(hassan, ids[0], { code: await arriveAndGetCode(hassan, ids[0], 'PICKUP'), quantity: 20 });
+    await expect(arrive(hassan, ids[0], { stop: 'DROPOFF' })).rejects.toThrow(/Collect every stop/);
+    await confirmPickup(hassan, ids[1], { code: await arriveAndGetCode(hassan, ids[1], 'PICKUP'), quantity: 20 });
+    await arrive(hassan, ids[1], { stop: 'DROPOFF' });
+    const tasks = await prisma.rescueTask.findMany({ where: { id: { in: ids } } });
+    expect(new Set(tasks.map((t) => t.deliveryOtpHash)).size).toBe(1);
+    expect(tasks.every((t) => t.arrivedAtDropoffAt)).toBe(true);
+    // The NGO is told once about the whole trip
+    const ngoUser = await user('ngo@foodrescue.test');
+    const note = await prisma.notification.findFirst({ where: { userId: ngoUser.id, message: { contains: 'pooled trip has arrived' } }, orderBy: { id: 'desc' } });
+    expect(note.message).toContain(`#${ids[0]}`);
+    // The code still works stop by stop too (older screens)
+    await confirmDelivery(hassan, ids[0], { code: deriveOtp(tasks[0].deliveryNonce, 'DELIVERY'), quantity: 20 });
+    expect((await prisma.rescueTask.findUnique({ where: { id: ids[0] } })).status).toBe('DELIVERED');
+    await release([ids[1]]);
+  });
+
+  it('a wrong code delivers nothing; a short count needs a reason and is flagged per stop', async () => {
+    const { ids, tok, hassan } = await tripOfTwo();
+    for (const id of ids) await confirmPickup(hassan, id, { code: await arriveAndGetCode(hassan, id, 'PICKUP'), quantity: 20 });
+    const code = await arriveAndGetCode(hassan, ids[0], 'DROPOFF');
+    const wrong = code === '000000' ? '111111' : '000000';
+    const bad = await request(app).post('/api/tasks/trips/deliver').set(auth(tok)).send({ code: wrong, items: ids.map((taskId) => ({ taskId, quantity: 20 })) });
+    expect(bad.status).toBe(400);
+    expect(bad.body.error.code).toBe('WRONG_CODE');
+    expect((await prisma.rescueTask.findMany({ where: { id: { in: ids }, status: 'DELIVERED' } })).length).toBe(0);
+
+    const noReason = await request(app).post('/api/tasks/trips/deliver').set(auth(tok)).send({ code, items: [{ taskId: ids[0], quantity: 20 }, { taskId: ids[1], quantity: 15 }] });
+    expect(noReason.status).toBe(400);
+    expect(noReason.body.error.details.taskId).toBe(ids[1]);
+    expect((await prisma.rescueTask.findMany({ where: { id: { in: ids }, status: 'DELIVERED' } })).length).toBe(0); // all or nothing
+
+    const ok = await request(app).post('/api/tasks/trips/deliver').set(auth(tok))
+      .send({ code, items: [{ taskId: ids[0], quantity: 20 }, { taskId: ids[1], quantity: 15, reasonCode: 'DAMAGED_ON_THE_WAY' }] });
+    expect(ok.status).toBe(200);
+    const short = await prisma.handoverRecord.findFirst({ where: { taskId: ids[1], type: 'DELIVERY' } });
+    expect(short.giverQuantity).toBe(15);
+    expect(short.flaggedAt).not.toBeNull();
+  });
+
+  it('another rider cannot deliver the trip', async () => {
+    const { ids, hassan } = await tripOfTwo();
+    for (const id of ids) await confirmPickup(hassan, id, { code: await arriveAndGetCode(hassan, id, 'PICKUP'), quantity: 20 });
+    const code = await arriveAndGetCode(hassan, ids[0], 'DROPOFF');
+    const other = await request(app).post('/api/tasks/trips/deliver').set(auth(await login('volunteer2@foodrescue.test'))).send({ code, items: ids.map((taskId) => ({ taskId, quantity: 20 })) });
+    expect(other.status).toBe(403);
+    await release(ids);
   });
 });
 

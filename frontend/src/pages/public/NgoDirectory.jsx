@@ -116,17 +116,20 @@ export default function NgoDirectory() {
             <Notice tone="sand" className="mt-5 max-w-[64ch]">{t(query.data?.disclaimer ?? 'FoodRescue does not handle or verify these donations.')}</Notice>
           </div>
           {/* a quiet picture: a home, a heart and a pin, linked by a dashed path */}
-          <div className="relative hidden size-52 lg:block" aria-hidden>
-            <span className="bg-green-soft absolute inset-0 rounded-[2.5rem] rotate-6" />
-            <span className="panel absolute inset-3 grid place-items-center rounded-[2.2rem]">
+          <div className="relative hidden size-52 lg:block">
+            <span className="bg-green-soft absolute inset-0 rounded-[2.5rem] rotate-6" aria-hidden />
+            <span className="panel absolute inset-3 grid place-items-center rounded-[2.2rem]" aria-hidden>
               <span className="icon-chip !size-20 !rounded-3xl" data-tone="green"><HandHeart size={38} /></span>
             </span>
-            <span className="float-card absolute -right-6 -bottom-4 !py-2 !pr-3 !pl-2"><span className="icon-chip sm" data-tone="clay"><Phone size={15} /></span><span className="text-sm font-semibold">{t('Call directly')}</span></span>
+            {/* A real link (testing issue 2): it jumps to the list of NGOs and their phone numbers */}
+            <a href="#ngo-list" className="float-card absolute -right-6 -bottom-4 cursor-pointer !py-2 !pr-3 !pl-2 hover:ring-2 hover:ring-[var(--color-green)]" aria-label={t('Call directly: see the NGOs and their phone numbers')}>
+              <span className="icon-chip sm" data-tone="clay" aria-hidden><Phone size={15} /></span><span className="text-sm font-semibold">{t('Call directly')}</span>
+            </a>
           </div>
         </div>
       </section>
 
-      <div className="mx-auto max-w-[72rem] px-4 pb-16 sm:px-8">
+      <div id="ngo-list" className="mx-auto max-w-[72rem] scroll-mt-20 px-4 pb-16 sm:px-8">
         <div className="panel panel-pad mt-2 mb-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_auto] lg:items-end">
           <Field label={t('Your area')}><AreaInput areas={areas} value={area} onChange={(v) => { setPoint(null); update('area', v); }} /></Field>
           <Field label={t('Type of NGO')}><Select value={ngoType} onChange={(e) => update('type', e.target.value)} placeholder={t('All types')} options={Object.entries(NGO_TYPE_LABEL).map(([v, l]) => [v, t(l)])} /></Field>

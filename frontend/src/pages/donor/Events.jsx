@@ -10,7 +10,7 @@ import { useApi, useNow, useTitle } from '../../hooks/useApi.js';
 import { eventBody, leftoversBody, planLines } from '../../lib/payloads.js';
 import { isWhole } from '../../lib/validate.js';
 import { dateTime, fromLocalInput, num, time, toLocalInput } from '../../lib/format.js';
-import { EVENT_TYPE_LABEL } from '../../lib/constants.js';
+import { EVENT_TYPE_LABEL, EVENT_LEFTOVER_HOURS, leftoverWindowOpen } from '../../lib/constants.js';
 import { Async, Button, ButtonLink, Checkbox, ConfirmDialog, DataTable, EmptyState, Field, Figures, FormError, Input, Notice, PageHeader, Select, Skeleton, Status, Tabs, Tag, cx } from '../../components/ui/index.jsx';
 import { VerificationNotice, useCategories } from '../../components/domain/Common.jsx';
 import { Board, BoardEmpty, BoardLink, Columns, Shortcuts, Welcome, greeting } from '../../components/ui/dashboard.jsx';
@@ -375,7 +375,8 @@ function SuggestedMenu({ eventType, guests, editing, dirty, useIt, onUse, eventI
 
 // ---------------------------------------------------------------- detail and leftovers
 
-function Leftovers({ event, onDone }) {
+/** closeOnly: the 24-hour window for listing leftovers has passed; the event can only be closed. */
+function Leftovers({ event, onDone, closeOnly = false }) {
   const t = useT();
   const categories = useCategories('EVENT');
   const [rows, setRows] = useState(() => event.foodPlans.slice(0, 1).map((p) => ({ categoryId: String(p.foodItem.categoryId), description: p.foodItem.name, quantity: '' })));
@@ -416,6 +417,22 @@ function Leftovers({ event, onDone }) {
     if (!message) send(rows);
   };
 
+  const noneDialog = (
+    <ConfirmDialog open={confirmNone} onClose={() => setConfirmNone(false)} title={t('Confirm there were no leftovers?')} confirmLabel={t('Confirm no leftovers')} pending={!!pending} onConfirm={() => send([])}>
+      {t('This closes the event. You will not be able to add leftovers later.')}
+    </ConfirmDialog>
+  );
+  if (closeOnly) {
+    return (
+      <Board title={t('What was left?')} icon={ClipboardCheck} tone="clay">
+        <FormError error={problem} />
+        <p className="text-ink-soft mb-4 text-[0.9rem]">{t('More than {h} hours have passed since this event started, so its leftovers can no longer be listed for NGOs. You can still close the event.', { h: EVENT_LEFTOVER_HOURS })}</p>
+        <Button variant="quiet" onClick={() => setConfirmNone(true)}>{t('There were no leftovers')}</Button>
+        {noneDialog}
+      </Board>
+    );
+  }
+
   return (
     <Board title={t('What was left?')} icon={ClipboardCheck} tone="clay">
       <p className="text-ink-soft mb-4 text-[0.9rem]">{t("Each line becomes a listing for NGOs. By default it counts as prepared at the event time, safe for its category's hours, with collection closing early enough for a rider to reach the nearest NGO in time.")}</p>
@@ -447,9 +464,7 @@ function Leftovers({ event, onDone }) {
           <Button variant="quiet" onClick={() => setConfirmNone(true)}>{t('There were no leftovers')}</Button>
         </div>
       </form>
-      <ConfirmDialog open={confirmNone} onClose={() => setConfirmNone(false)} title={t('Confirm there were no leftovers?')} confirmLabel={t('Confirm no leftovers')} pending={!!pending} onConfirm={() => send([])}>
-        {t('This closes the event. You will not be able to add leftovers later.')}
-      </ConfirmDialog>
+      {noneDialog}
     </Board>
   );
 }
@@ -496,7 +511,7 @@ export function EventDetail() {
           )}>
             {e.estimate.warning && <Notice tone="warn">{e.estimate.warning}</Notice>}
             <div id="leftovers" className="grid gap-5">
-              {e.status !== 'CONFIRMED' && started(e, now) && user.verified && <Leftovers event={e} onDone={query.reload} />}
+              {e.status !== 'CONFIRMED' && started(e, now) && user.verified && <Leftovers event={e} onDone={query.reload} closeOnly={!leftoverWindowOpen(e, now)} />}
               {e.status !== 'CONFIRMED' && !started(e, now) && <Notice tone="sand">{t('You can confirm leftovers once the event has started.')}</Notice>}
             </div>
             {e.status === 'CONFIRMED' && (

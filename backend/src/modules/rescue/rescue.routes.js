@@ -55,6 +55,24 @@ router.post(
   },
 );
 
+// A pooled trip at the NGO: one delivery code for all its stops, with each stop's count
+// (testing issue 7). Declared before the /:id routes.
+router.post(
+  '/trips/deliver',
+  otpLimiter,
+  requireRole('VOLUNTEER'),
+  validate({
+    body: z.object({
+      code: z.string().trim().regex(/^\d{6}$/, 'The code has 6 digits'),
+      items: z.array(z.object({ taskId: z.number().int().positive(), quantity: z.number().int().min(0, 'Quantity cannot be negative'), ...reasonFields }))
+        .min(1).max(10).refine((a) => new Set(a.map((i) => i.taskId)).size === a.length, 'Each stop only once'),
+    }),
+  }),
+  async (req, res) => {
+    res.json(await service.deliverTrip(req.user, req.body));
+  },
+);
+
 // Road path for the task's map (pickup to NGO, rider to the next stop with minutes)
 router.get('/:id/route', validate({ params: idParams }), async (req, res) => {
   res.json({ route: await service.taskRoute(req.user, req.params.id) });

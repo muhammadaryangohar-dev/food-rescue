@@ -17,7 +17,7 @@ import { useLiveLocation } from '../../hooks/useLiveLocation.js';
 import { DOCUMENT_LABEL, ORG_TYPE_LABEL, VEHICLE_LABEL } from '../../lib/constants.js';
 import { date, dateTime, km, num, time } from '../../lib/format.js';
 import {
-  Async, Button, Checkbox, ConfirmDialog, CountUp, EmptyState, Facts, Field, Figures, Modal, Notice, Panel, ProgressSteps,
+  Async, Button, Checkbox, ConfirmDialog, CountUp, EmptyState, Facts, Field, Figures, Input, Modal, Notice, Panel, ProgressSteps,
   SearchInput, Status, Tabs, Tag, Urgency, Pagination, usePages, cx,
 } from '../../components/ui/index.jsx';
 import JourneyTrail from '../../components/domain/JourneyTrail.jsx';
@@ -26,6 +26,8 @@ import { Deadline, Reliability, VerificationNotice } from '../../components/doma
 import { Stars } from '../../components/domain/RatingPanel.jsx';
 import { Avatar, Board, Columns, Shortcuts, Welcome, greeting } from '../../components/ui/dashboard.jsx';
 import { claimProblem, taskMarkers } from '../shared/TaskDetail.jsx';
+import { ArrivedButton } from '../../components/domain/Handover.jsx';
+import { ReasonPicker, reasonBody, reasonProblem } from '../../components/domain/Documents.jsx';
 
 /** The heading of every rider screen: an icon badge, the title and one line of help. */
 export const Title = ({ children, description, action, icon: Icon }) => (
@@ -305,7 +307,87 @@ function TripCard({ trip, onClaim, claiming, busy, problem }) {
   );
 }
 
-function ActiveTrip({ trip }) {
+/**
+ * A pooled trip at the NGO (testing issue 7): one "I have arrived", one delivery code for
+ * every stop, and the servings handed over for each restaurant on one screen.
+ */
+function TripDelivery({ trip, onDone }) {
+  const t = useT();
+  const collected = trip.stops.filter((s) => s.type === 'PICKUP' && s.task.status === 'PICKED_UP').map((s) => s.task);
+  // The stops that share the live code (a stop whose food ran past its safe time gets none)
+  const live = collected.filter((task) => task.codeStatus?.delivery === 'ACTIVE');
+  const stops = live.length ? live : collected;
+  const pickedUp = (task) => task.allocation.quantity - (task.allocation.lostQuantity ?? 0);
+  const [code, setCode] = useState('');
+  const [counts, setCounts] = useState({});
+  const [reasons, setReasons] = useState({});
+  const [problem, setProblem] = useState(null);
+  const [run, pending] = useAction();
+  if (collected.length === 0) return null;
+  const state = live.length ? 'ACTIVE' : collected.some((task) => task.arrivedAtDropoffAt) ? 'EXPIRED' : 'NONE';
+  if (state === 'NONE') {
+    return (
+      <div className="mt-3 grid gap-2">
+        <ArrivedButton taskId={stops[0].id} stop="DROPOFF" onDone={onDone} />
+        <p className="text-ink-soft text-sm">{t('One delivery code covers all {n} stops.', { n: stops.length })}</p>
+      </div>
+    );
+  }
+  const countOf = (task) => counts[task.id] ?? String(pickedUp(task));
+  const submit = (e) => {
+    e.preventDefault();
+    if (!/^\d{6}$/.test(code)) return setProblem({ field: 'code', message: t('The code has 6 digits') });
+    const items = [];
+    for (const task of stops) {
+      const raw = String(countOf(task)).trim();
+      const q = raw === '' ? NaN : Number(raw);
+      const name = task.allocation.listing.organisation?.name ?? `#${task.id}`;
+      if (!Number.isInteger(q) || q < 0 || q > pickedUp(task)) return setProblem({ field: task.id, message: t('{name}: enter a whole number from 0 to {max}', { name, max: pickedUp(task) }) });
+      const short = q < pickedUp(task);
+      const why = short ? reasonProblem(reasons[task.id]) : null;
+      if (why) return setProblem({ field: task.id, message: `${name}: ${t(why)}` });
+      items.push({ taskId: task.id, quantity: q, ...(short ? reasonBody(reasons[task.id]) : {}) });
+    }
+    setProblem(null);
+    return run(() => taskApi.deliverTrip(code, items), {
+      success: t('Delivery confirmed for all {n} stops. Thank you.', { n: items.length }),
+      onDone: async () => { setCode(''); await onDone?.(); },
+      onError: async (err) => {
+        if (err.code === 'WRONG_CODE') { setProblem({ field: 'code', message: err.message }); setCode(''); return true; }
+        if (err.details?.taskId) { setProblem({ field: err.details.taskId, message: err.message }); return true; }
+        if (err.status === 423 || err.status === 410) await onDone?.();
+        return false;
+      },
+    });
+  };
+  return (
+    <form onSubmit={submit} noValidate className="border-line mt-3 grid gap-4 border-t pt-4">
+      {state === 'EXPIRED' ? (
+        <Notice tone="warn">{t('The delivery code has run out.')} <ArrivedButton taskId={stops[0].id} stop="DROPOFF" onDone={onDone} again /></Notice>
+      ) : (
+        <Field label={t('Delivery code')} hint={t('Ask the NGO for the 6-digit code. It covers all {n} stops.', { n: stops.length })} error={problem?.field === 'code' ? problem.message : null}>
+          <Input value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" className="!h-14 text-center font-mono !text-2xl tracking-[0.35em]" />
+        </Field>
+      )}
+      <p className="text-sm font-semibold">{t('Servings handed over from each restaurant')}</p>
+      {stops.map((task) => {
+        const raw = countOf(task);
+        const short = raw !== '' && Number(raw) < pickedUp(task);
+        return (
+          <div key={task.id} className="bg-sand border-line grid gap-3 rounded-lg border p-3">
+            <Field label={t('{name} (picked up {n})', { name: task.allocation.listing.organisation?.name ?? `#${task.id}`, n: pickedUp(task) })} error={problem?.field === task.id ? problem.message : null}>
+              <Input type="number" inputMode="numeric" min={0} max={pickedUp(task)} value={raw} onChange={(e) => setCounts((c) => ({ ...c, [task.id]: e.target.value }))} />
+            </Field>
+            {short && <ReasonPicker list="handoverShortfall" value={reasons[task.id] ?? {}} onChange={(r) => setReasons((all) => ({ ...all, [task.id]: r }))} label={t('Why less?')} />}
+          </div>
+        );
+      })}
+      <Button type="submit" size="lg" loading={!!pending} disabled={state !== 'ACTIVE'}>{t('Confirm delivery of all stops')}</Button>
+    </form>
+  );
+}
+
+function ActiveTrip({ trip, onDone }) {
   const t = useT();
   const servings = useServings();
   const markers = [];
@@ -343,7 +425,8 @@ function ActiveTrip({ trip }) {
                   <div className="min-w-0">
                     <p className="font-semibold">{t('Drop off: {ngo}', { ngo: s.ngoName })}</p>
                     <p className="text-sm">{s.address ? `${s.address}, ` : ''}{s.area}</p>
-                    {!next && <p className="text-green mt-1 text-sm font-semibold">{t('All collected. At the NGO, open each task and press "I have arrived" for its delivery code.')}</p>}
+                    {!next && <p className="text-green mt-1 text-sm font-semibold">{t('All collected. At the NGO, press "I have arrived" once: one delivery code covers every stop.')}</p>}
+                    {!next && <TripDelivery trip={trip} onDone={onDone} />}
                   </div>
                 </li>
               );
@@ -390,7 +473,7 @@ function ActiveWork({ query, emptyAction }) {
           tips={[t('Claim a task on Find tasks.'), t('Its addresses, progress and codes then show here.')]} />
       ) : (
         <div className="stagger grid gap-4">
-          {work.routes.map((r) => <ActiveTrip key={r.ngoId} trip={r} />)}
+          {work.routes.map((r) => <ActiveTrip key={r.ngoId} trip={r} onDone={query.reload} />)}
           {work.singles.map((task) => (
             <div key={task.id}>
               <TaskCard task={task} progress action={<Link className="btn btn-primary btn-lg flex-[2]" to={`/rider/tasks/${task.id}`}>{nextAction(task, t)}</Link>} />

@@ -123,3 +123,11 @@ export const SCORE_PARTS = [
 ];
 
 export const ISLAMABAD_CENTRE = [33.6844, 73.0479];
+
+// Marquee leftovers: only from an event that started in the last 24 hours and is not
+// confirmed yet (same rule as backend/src/modules/events/event.rules.js)
+export const EVENT_LEFTOVER_HOURS = 24;
+export const leftoverWindowOpen = (event, now = Date.now()) => {
+  const start = new Date(event.date).getTime();
+  return event.status !== 'CONFIRMED' && start <= now && now - start <= EVENT_LEFTOVER_HOURS * 3_600_000;
+};

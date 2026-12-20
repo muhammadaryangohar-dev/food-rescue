@@ -406,6 +406,29 @@ export async function releaseBlockedRiderTasks(tx, volunteerId, actorUserId) {
 // ---------------------------------------------------------------- "I have arrived"
 
 /**
+ * The stops that share one arrival at the NGO: this task alone, or for a pooled trip
+ * every stop of the trip still being delivered. All of them must be collected first.
+ */
+async function tripStopsAtNgo(tx, task) {
+  if (!task.tripKey) return [task];
+  const stops = await tx.rescueTask.findMany({
+    where: { tripKey: task.tripKey, volunteerId: task.volunteerId, status: { in: ['CLAIMED', 'PICKED_UP'] } },
+    select: { id: true },
+    orderBy: { id: 'asc' },
+  });
+  const group = [];
+  for (const { id } of stops) group.push(await loadTask(tx, id));
+  const waiting = group.filter((g) => g.status === 'CLAIMED');
+  if (waiting.length) {
+    const names = waiting.map((g) => g.allocation.listing.organisation?.name ?? `task #${g.id}`).join(', ');
+    throw conflict(`Collect every stop of the trip before arriving at the NGO (still to collect: ${names})`);
+  }
+  // A stop whose food is no longer safe cannot be handed over; it is left out
+  const now = new Date();
+  return group.filter((g) => g.allocation.status === 'PICKED_UP' && g.allocation.listing.safeUntil > now);
+}
+
+/**
  * The collector arrived at the restaurant (stop PICKUP) or at the NGO (stop DROPOFF).
  * Makes a fresh code each time, so a code that ran out is replaced by pressing again.
  */
@@ -440,17 +463,26 @@ export async function arrive(user, id, { stop }) {
       });
     } else {
       if (!pickedUp || allocation.status !== 'PICKED_UP' || task.status !== 'PICKED_UP') throw conflict('Pick up the food first, then press "I have arrived" at the NGO');
+      // A pooled trip arrives at the NGO once: every collected stop of the trip gets the
+      // SAME delivery code (testing issue 7, 21 Dec 2026). The NGO still counts each
+      // restaurant's food separately, so shortfalls stay tied to the right stop.
+      const group = await tripStopsAtNgo(tx, task);
       const minutes = await getNumber('DELIVERY_CODE_MINUTES', tx);
       const nonce = newNonce();
-      const expires = earliest(minutesFromNow(minutes), listing.safeUntil);
-      await tx.rescueTask.update({
-        where: { id },
-        data: { deliveryNonce: nonce, deliveryOtpHash: hashOtp(deriveOtp(nonce, 'DELIVERY')), deliveryCodeExpiresAt: expires, arrivedAtDropoffAt: task.arrivedAtDropoffAt ?? now, failedAttempts: 0 },
-      });
-      await recordTransition(tx, { entity: ENTITY.TASK, entityId: id, from: task.status, to: task.status, reason: `Collector arrived at ${request.ngo.name}; delivery code made (valid ${minutes} min)`, actorUserId: user.id });
+      const expires = earliest(minutesFromNow(minutes), ...group.map((g) => g.allocation.listing.safeUntil));
+      for (const g of group) {
+        await tx.rescueTask.update({
+          where: { id: g.id },
+          data: { deliveryNonce: nonce, deliveryOtpHash: hashOtp(deriveOtp(nonce, 'DELIVERY')), deliveryCodeExpiresAt: expires, arrivedAtDropoffAt: g.arrivedAtDropoffAt ?? now, failedAttempts: 0 },
+        });
+        await recordTransition(tx, { entity: ENTITY.TASK, entityId: g.id, from: g.status, to: g.status, reason: `Collector arrived at ${request.ngo.name}; delivery code made (valid ${minutes} min)${group.length > 1 ? `, shared by the ${group.length} stops of the trip` : ''}`, actorUserId: user.id });
+      }
+      const ids = group.map((g) => `#${g.id}`).join(', ');
       await notifyUsers(tx, await orgUserIds(tx, request.ngoId), {
         type: 'COLLECTOR_ARRIVED',
-        message: `The food for task #${id} has arrived. Open the task to see the delivery code (valid ${minutes} minutes) and read it to the collector.`,
+        message: group.length > 1
+          ? `A pooled trip has arrived (tasks ${ids}). One delivery code covers all of them: open any of these tasks to see it (valid ${minutes} minutes) and read it to the collector.`
+          : `The food for task #${id} has arrived. Open the task to see the delivery code (valid ${minutes} minutes) and read it to the collector.`,
         link: `/tasks/${id}`,
       });
     }
@@ -622,45 +654,101 @@ export async function confirmDelivery(user, id, { code, quantity, reasonCode, no
     if (!code) throw badRequest('Enter the 6-digit delivery code the NGO reads to you');
     const error = await checkOtp(tx, task, code, 'DELIVERY', user);
     if (error) return { error };
-    if (quantity > pickedUp) throw badRequest(`Only ${pickedUp} servings were picked up`);
-    const reason = countReason(quantity < pickedUp, reasonCode, note, `${pickedUp} servings were picked up`);
-
-    const handover = await tx.handoverRecord.create({
-      data: { taskId: id, type: 'DELIVERY', quantity, recordedById: user.id, giverQuantity: quantity, giverReason: reason, ...(selfCollect ? { receiverQuantity: quantity } : {}) },
-    });
-    // Rider pay: per completed ride, by road distance (straight line if not known yet).
-    // A pooled trip is ONE ride: its fare follows the whole route's length and is shared
-    // equally by the trip's stops, each stop paying its share when it is delivered.
-    let fare = {};
-    // No food delivered, no ride to pay (the NGO pays for completed deliveries only)
-    if (task.collectorType === 'VOLUNTEER' && quantity > 0) {
-      if (task.tripKey && task.tripKm != null) {
-        const stops = await tx.rescueTask.count({ where: { tripKey: task.tripKey } });
-        fare = { rideDistanceKm: Math.round(task.tripKm * 10) / 10, fareRs: Math.round(fareForKm(task.tripKm) / Math.max(1, stops)) };
-      } else {
-        const route = distanceBetween(point(allocation.listing), point(allocation.request.ngo));
-        if (route.km !== null) fare = { rideDistanceKm: Math.round(route.km * 10) / 10, fareRs: fareForKm(route.km) };
-      }
-    }
-    await tx.rescueTask.update({ where: { id }, data: { status: 'DELIVERED', failedAttempts: 0, ...fare } });
-    await tx.allocation.update({ where: { id: allocation.id }, data: { status: 'DELIVERED', lostQuantity: allocation.quantity - quantity } });
-    const partial = quantity < pickedUp ? ` (${pickedUp - quantity} servings lost on the way)` : '';
-    await recordTransition(tx, { entity: ENTITY.TASK, entityId: id, from: 'PICKED_UP', to: 'DELIVERED', reason: `Delivery verified by code${partial}`, actorUserId: user.id });
-    await recordTransition(tx, { entity: ENTITY.ALLOCATION, entityId: allocation.id, from: 'PICKED_UP', to: 'DELIVERED', reason: `Delivered ${quantity} servings${partial}${reason ? `: ${reason}` : ''}`, actorUserId: user.id });
-    await flagShortfall(tx, task, handover, pickedUp, quantity);
-
-    await fulfilIfComplete(tx, allocation.requestId, user.id);
-    await closeListingIfDone(tx, allocation.listingId, user.id);
-    await forgetLocationIfIdle(tx, task.volunteerId);
-    await notifyUsers(tx, [...(await listingDonorUserIds(tx, allocation.listing)), ...(await orgUserIds(tx, allocation.request.ngoId))], {
-      type: 'DELIVERED',
-      message: `${quantity} servings delivered to ${allocation.request.ngo.name} (task #${id}). Thank you!${selfCollect ? '' : ' NGO: confirm how many servings you received.'}${fare.fareRs ? ` Rider fare: Rs ${fare.fareRs} (${fare.rideDistanceKm} km).` : ''}`,
-      link: `/tasks/${id}`,
-    });
+    await recordDeliveryLocked(tx, user, task, { quantity, reasonCode, note });
     return {};
   });
   if (out.error) throw out.error;
   return { task: await taskView(user, await loadTask(prisma, id)), alreadyRecorded: !!out.alreadyRecorded };
+}
+
+/**
+ * Record a verified delivery of one task (the code is already checked): the handover,
+ * the rider's fare, the status changes and the notices. Used by a single delivery and by
+ * each stop of a pooled trip delivered with one code.
+ */
+async function recordDeliveryLocked(tx, user, task, { quantity, reasonCode, note }) {
+  const { id, allocation } = task;
+  const selfCollect = task.collectorType === 'NGO';
+  const pickedUp = allocation.quantity - allocation.lostQuantity;
+  if (quantity > pickedUp) throw badRequest(`Only ${pickedUp} servings were picked up`);
+  const reason = countReason(quantity < pickedUp, reasonCode, note, `${pickedUp} servings were picked up`);
+
+  const handover = await tx.handoverRecord.create({
+    data: { taskId: id, type: 'DELIVERY', quantity, recordedById: user.id, giverQuantity: quantity, giverReason: reason, ...(selfCollect ? { receiverQuantity: quantity } : {}) },
+  });
+  // Rider pay: per completed ride, by road distance (straight line if not known yet).
+  // A pooled trip is ONE ride: its fare follows the whole route's length and is shared
+  // equally by the trip's stops, each stop paying its share when it is delivered.
+  let fare = {};
+  // No food delivered, no ride to pay (the NGO pays for completed deliveries only)
+  if (task.collectorType === 'VOLUNTEER' && quantity > 0) {
+    if (task.tripKey && task.tripKm != null) {
+      const stops = await tx.rescueTask.count({ where: { tripKey: task.tripKey } });
+      fare = { rideDistanceKm: Math.round(task.tripKm * 10) / 10, fareRs: Math.round(fareForKm(task.tripKm) / Math.max(1, stops)) };
+    } else {
+      const route = distanceBetween(point(allocation.listing), point(allocation.request.ngo));
+      if (route.km !== null) fare = { rideDistanceKm: Math.round(route.km * 10) / 10, fareRs: fareForKm(route.km) };
+    }
+  }
+  await tx.rescueTask.update({ where: { id }, data: { status: 'DELIVERED', failedAttempts: 0, ...fare } });
+  await tx.allocation.update({ where: { id: allocation.id }, data: { status: 'DELIVERED', lostQuantity: allocation.quantity - quantity } });
+  const partial = quantity < pickedUp ? ` (${pickedUp - quantity} servings lost on the way)` : '';
+  await recordTransition(tx, { entity: ENTITY.TASK, entityId: id, from: 'PICKED_UP', to: 'DELIVERED', reason: `Delivery verified by code${partial}`, actorUserId: user.id });
+  await recordTransition(tx, { entity: ENTITY.ALLOCATION, entityId: allocation.id, from: 'PICKED_UP', to: 'DELIVERED', reason: `Delivered ${quantity} servings${partial}${reason ? `: ${reason}` : ''}`, actorUserId: user.id });
+  await flagShortfall(tx, task, handover, pickedUp, quantity);
+
+  await fulfilIfComplete(tx, allocation.requestId, user.id);
+  await closeListingIfDone(tx, allocation.listingId, user.id);
+  await forgetLocationIfIdle(tx, task.volunteerId);
+  await notifyUsers(tx, [...(await listingDonorUserIds(tx, allocation.listing)), ...(await orgUserIds(tx, allocation.request.ngoId))], {
+    type: 'DELIVERED',
+    message: `${quantity} servings delivered to ${allocation.request.ngo.name} (task #${id}). Thank you!${selfCollect ? '' : ' NGO: confirm how many servings you received.'}${fare.fareRs ? ` Rider fare: Rs ${fare.fareRs} (${fare.rideDistanceKm} km).` : ''}`,
+    link: `/tasks/${id}`,
+  });
+}
+
+/**
+ * A pooled trip at the NGO (testing issue 7): the collector enters the ONE delivery code
+ * once, with the servings for each stop. Each stop is still recorded and counted on its
+ * own (shortfalls, fares, the NGO's count), all in one transaction.
+ * items: [{ taskId, quantity, reasonCode?, note? }]
+ */
+export async function deliverTrip(user, { code, items }) {
+  const ids = items.map((i) => i.taskId);
+  const before = await Promise.all(ids.map((id) => loadTask(prisma, id)));
+  await prepareRoutes(before.map((t) => [point(t.allocation.listing), point(t.allocation.request.ngo)]));
+
+  const out = await withAllocationLock(async (tx) => {
+    await sweepLocked(tx);
+    const tasks = [];
+    for (const id of ids) tasks.push(await loadTask(tx, id));
+    const [first] = tasks;
+    if (!first.tripKey || tasks.some((t) => t.tripKey !== first.tripKey)) throw badRequest('These tasks are not one pooled trip');
+    for (const t of tasks) {
+      if (!isCollector(user, t, t.allocation.request)) throw forbidden('Only the collector of this trip can confirm its delivery');
+      if (t.handovers.some((h) => h.type === 'DELIVERY')) throw conflict(`Task #${t.id} is already delivered`);
+      if (t.allocation.status !== 'PICKED_UP' || (t.status !== 'PICKED_UP' && t.status !== 'LOCKED')) throw conflict(`Task #${t.id} is ${t.status.toLowerCase()}`);
+      if (t.deliveryOtpHash !== first.deliveryOtpHash) {
+        throw conflict('Press "I have arrived" at the NGO again, so every stop of the trip shares one code', { code: 'NOT_ARRIVED' });
+      }
+    }
+    const notReady = codeProblem(first, 'DELIVERY');
+    if (notReady) throw notReady;
+    const error = await checkOtp(tx, first, code, 'DELIVERY', user);
+    if (error) return { error };
+    for (const [i, t] of tasks.entries()) {
+      try {
+        await recordDeliveryLocked(tx, user, t, items[i]);
+      } catch (err) {
+        if (!(err instanceof AppError)) throw err;
+        const name = t.allocation.listing.organisation?.name ?? `Task #${t.id}`;
+        throw new AppError(err.status, err.code, `${name}: ${err.message}`, { ...err.details, taskId: t.id });
+      }
+    }
+    return {};
+  });
+  if (out.error) throw out.error;
+  return { tasks: await Promise.all(ids.map(async (id) => taskView(user, await loadTask(prisma, id)))) };
 }
 
 /**

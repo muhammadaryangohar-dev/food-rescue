@@ -15,6 +15,7 @@ import { LOCKED_FIELDS } from './listing.schemas.js';
 import { withAreaFallback } from '../../lib/areas.js';
 import { getCachedNumber, getNumber } from '../../lib/config.js';
 import { distanceBetween, prepareRoutes } from '../../lib/geo.js';
+import { leftoverWindowProblem } from '../events/event.rules.js';
 
 export const LISTING_INCLUDE = {
   organisation: { select: { id: true, name: true, type: true, verificationStatus: true } },
@@ -196,8 +197,10 @@ export async function createListing(user, data) {
     if (data.eventId) {
       const event = await tx.event.findUnique({ where: { id: data.eventId } });
       if (!event || event.organisationId !== user.organisationId) throw forbidden('That event is not yours');
-      // Leftovers exist only once the event has started (the event page enforces the same)
-      if (event.date > new Date()) throw conflict('Leftovers can be listed only after the event has started');
+      // Leftovers only from an event that started in the last 24 hours and is not
+      // confirmed yet (the event page enforces the same rule)
+      const problem = leftoverWindowProblem(event);
+      if (problem) throw conflict(problem);
       source = { sourceType: 'EVENT', organisationId: user.organisationId, eventId: event.id };
       defaults = user.organisation;
     } else {

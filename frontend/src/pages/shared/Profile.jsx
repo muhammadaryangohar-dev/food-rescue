@@ -1,6 +1,6 @@
 // Profile and password. Only changed fields are sent: for a donor, touching a
 // licence field sends the business back to "waiting for verification".
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Bike, Building2, Car, FileText, KeyRound, UserRound } from 'lucide-react';
 import { authApi, documentApi, riderApi } from '../../api/index.js';
@@ -379,6 +379,12 @@ export default function Profile() {
   ].filter(Boolean);
   const [searchParams] = useSearchParams();
   const [section, setSection] = useState(() => searchParams.get('section') ?? 'account');
+  // A link to ?section=documents (the "Documents" button in the approval banner) opens that
+  // section even when the profile page is already open
+  const asked = searchParams.get('section');
+  useEffect(() => {
+    if (asked) setSection(asked);
+  }, [asked]);
   return (
     <>
       <PageHeader icon={UserRound} title={t('Profile')} description={user.organisation ? t('Your account and organisation details.') : t('Your account details.')} />

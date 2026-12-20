@@ -29,7 +29,8 @@ export default function LiveTicker({ className, title = 'Recent rescues', limit 
   const query = useApi(() => publicApi.activity(limit), [limit], { poll: REFRESH_MS });
   const rows = (query.data ?? []).filter((a) => Date.now() - new Date(a.at).getTime() <= RECENT_MS);
   if (!rows.length) return null;
-  // Two copies side by side make an endless loop (the track moves by half its width)
+  // Two copies side by side make an endless loop (the track moves by half its width).
+  // About 3.5 s per rescue: readable, but no longer a crawl (testing issue 1, 21 Dec 2026)
   const seconds = Math.max(30, rows.length * 6);
   return (
     <section className={cx('fade-in flex items-center gap-3', className)} aria-label={title}>

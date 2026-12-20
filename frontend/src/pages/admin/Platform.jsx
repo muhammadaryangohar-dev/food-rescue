@@ -350,7 +350,10 @@ export function ReliabilityPage() {
   const t = useT();
   useTitle(t('Reliability'));
   const [role, setRole] = useState('NGO');
-  const query = useApi(() => adminApi.reliability(role), [role]);
+  // The rows carry the role they were loaded for. Right after a tab switch the page
+  // draws once more with the previous tab's rows, so the columns must follow the rows,
+  // not the tab (NGO rows have no `tasks`, which crashed the Food Riders tab).
+  const query = useApi(async () => ({ role, rows: await adminApi.reliability(role) }), [role]);
   return (
     <>
       <PageHeader icon={Gauge} title={t('Reliability')} description={t('Worked out from history. Lowest scores first, so you can see who may need help; new accounts are last.')} />
@@ -359,15 +362,15 @@ export function ReliabilityPage() {
         ['VOLUNTEER', <span key="v" className="inline-flex items-center gap-1.5"><Bike size={15} aria-hidden />{t('Food Riders')}</span>],
       ]} /></div>
       <Async query={query} loadingLabel={t('Loading scores')}>
-        {(rows) => (
-          <div key={role} className="fade-in">
-            <DataTable key={role} rows={rows} pageSize={20} rowKey={(r) => r.organisationId ?? r.volunteerId}
-              empty={<EmptyState icon={Gauge} title={role === 'NGO' ? t('No NGO scores yet') : t('No rider scores yet')}>{t('Scores appear once there is some history of offers and deliveries.')}</EmptyState>}
+        {({ role: shown, rows }) => (
+          <div key={shown} className="fade-in">
+            <DataTable key={shown} rows={rows} pageSize={20} rowKey={(r) => r.organisationId ?? r.volunteerId}
+              empty={<EmptyState icon={Gauge} title={shown === 'NGO' ? t('No NGO scores yet') : t('No rider scores yet')}>{t('Scores appear once there is some history of offers and deliveries.')}</EmptyState>}
               columns={[
-                { header: role === 'NGO' ? t('NGO') : t('Rider'), cell: (r) => <span className="inline-flex items-center gap-2.5 font-semibold"><span className="max-md:hidden"><Avatar name={r.name} size="sm" /></span>{r.name}</span> },
+                { header: shown === 'NGO' ? t('NGO') : t('Rider'), cell: (r) => <span className="inline-flex items-center gap-2.5 font-semibold"><span className="max-md:hidden"><Avatar name={r.name} size="sm" /></span>{r.name}</span> },
                 { header: t('Level'), cell: (r) => <Status value={r.level} /> },
                 { header: t('Score'), align: 'right', cell: (r) => <span className="font-display text-[1.05rem] font-bold tabular-nums">{r.score ?? '-'}</span> },
-                ...(role === 'NGO'
+                ...(shown === 'NGO'
                   ? [{ header: t('Accepted'), align: 'right', cell: (r) => r.offers.accepted }, { header: t('Rejected'), align: 'right', cell: (r) => r.offers.rejected }, { header: t('Ignored'), align: 'right', cell: (r) => r.offers.unanswered }, { header: t('Servings'), align: 'right', cell: (r) => num(r.servingsReceived) }]
                   : [{ header: t('Claimed'), align: 'right', cell: (r) => r.tasks.claimed }, { header: t('Delivered'), align: 'right', cell: (r) => r.tasks.delivered }, { header: t('Late'), align: 'right', cell: (r) => r.tasks.lateDeliveries }, { header: t('No-shows'), align: 'right', cell: (r) => r.tasks.noShows }]),
                 { header: t('Why'), cell: (r) => <span className="text-sm text-ink-soft">{r.explanation}</span> },

@@ -89,6 +89,8 @@ export const taskApi = {
   pickup: (id, code, quantity, extra = {}) => post(`/tasks/${id}/pickup`, { code, quantity, ...extra }),
   pickupCount: (id, quantity, extra = {}) => post(`/tasks/${id}/pickup/count`, { quantity, ...extra }),
   deliver: (id, code, quantity, extra = {}) => post(`/tasks/${id}/deliver`, { code, quantity, ...extra }),
+  // A pooled trip at the NGO: one code, each stop's count. items: [{ taskId, quantity, reasonCode?, note? }]
+  deliverTrip: (code, items) => post('/tasks/trips/deliver', { code, items }),
   deliveryCount: (id, quantity, extra = {}) => post(`/tasks/${id}/delivery/count`, { quantity, ...extra }),
   rejectQuality: (id, reason) => post(`/tasks/${id}/reject-quality`, { reason }),
   rating: (id) => get(`/tasks/${id}/rating`).then(pick('rating')),
