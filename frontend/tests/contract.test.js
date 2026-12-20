@@ -96,7 +96,7 @@ describe('registration bodies match registerSchema', () => {
     expect(r.status).toBe(400);
   });
   it('Food Rider with only the required fields', async () => {
-    await accepts('POST', '/auth/register', registerBody('RIDER', { ...account, phone: '0300-1234567', cnic: '12345-1234567-1', vehicleType: 'MOTORBIKE', maxServings: '40', emergencyContactName: 'Father', emergencyContactPhone: '0300-7654321', acceptConduct: true, availableFromHour: '', availableToHour: '', workRadiusKm: '', availability: '', serviceArea: '' }));
+    await accepts('POST', '/auth/register', registerBody('RIDER', { ...account, phone: '0300-1234567', cnic: '12345-1234567-1', vehicleType: 'MOTORBIKE', maxServings: '40', drivingLicenceNumber: 'ISB-123456', emergencyContactName: 'Father', emergencyContactPhone: '0300-7654321', acceptConduct: true, availableFromHour: '', availableToHour: '', workRadiusKm: '', availability: '', serviceArea: '' }));
   });
 });
 

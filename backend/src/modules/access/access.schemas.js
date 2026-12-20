@@ -2,17 +2,20 @@ import { z } from 'zod';
 import { pkToday } from '../../lib/time.js';
 import { normaliseAuthority, AUTHORITIES, AUTHORITY_FOR_CITY, cityOfArea } from '../../lib/access.js';
 import { VEHICLES } from '../../lib/riders.js';
+import { personName, orgName, pkPhone, pkMobile, drivingLicence, vehicleRegistration, samePhone, latitude, longitude, pointTogether } from '../../lib/validators.js';
 
-const email = z.string().trim().toLowerCase().email('Enter a valid email address');
+const email = z.string().trim().toLowerCase().max(254, 'This email address is too long').email('Enter a valid email address');
 const password = z
   .string()
   .min(8, 'Password must be at least 8 characters')
   .max(72, 'Password is too long')
   .regex(/[A-Za-z]/, 'Password must contain a letter')
   .regex(/[0-9]/, 'Password must contain a number');
-const phone = z.string().trim().regex(/^\+?[0-9 -]{7,20}$/, 'Enter a valid phone number');
-const lat = z.number().min(-90).max(90);
-const lng = z.number().min(-180).max(180);
+// Pakistani numbers only (mobile or landline); riders and emergency contacts need a mobile
+const phone = pkPhone();
+// Map points inside Islamabad and Rawalpindi only (lib/validators.js)
+const lat = latitude;
+const lng = longitude;
 
 const location = {
   address: z.string().trim().min(3, 'Address is required').max(300),
@@ -22,7 +25,7 @@ const location = {
 };
 
 const organisation = z.object({
-  name: z.string().trim().min(2, 'Organisation name is required').max(150),
+  name: orgName(),
   ...location,
   contactPhone: phone.optional(),
   contactEmail: email.optional(),
@@ -43,14 +46,19 @@ const authority = z
 const licence = {
   licenceNumber: z.string().trim().min(3, 'Food licence number is too short').max(50).optional(),
   licenceAuthority: authority.optional(),
-  licenceExpiresOn: z.coerce.date().optional(),
+  licenceExpiresOn: z.coerce.date().refine((d) => d <= new Date(Date.now() + 10 * 366 * 86_400_000), 'Check the expiry date: food licences run for a few years, not decades').optional(),
 };
-const cnicInput = z.string().trim().regex(/^[0-9]{5}-?[0-9]{7}-?[0-9]$/, 'Enter the 13-digit CNIC, e.g. 12345-1234567-1');
+// 13 digits; a real CNIC never starts with 0 and is not one digit repeated
+const cnicInput = z
+  .string()
+  .trim()
+  .regex(/^[0-9]{5}-?[0-9]{7}-?[0-9]$/, 'Enter the 13-digit CNIC, e.g. 12345-1234567-1')
+  .refine((v) => /^[1-9]/.test(v) && !/^(\d)\1+$/.test(v.replace(/-/g, '')), 'This is not a valid CNIC number');
 
 const donorOrganisation = organisation.extend({
   ...licence,
   city: z.enum(['Islamabad', 'Rawalpindi'], { errorMap: () => ({ message: 'We serve Islamabad and Rawalpindi only' }) }).optional(),
-  ownerName: z.string().trim().min(2, "Enter the owner's name").max(100).optional(),
+  ownerName: personName("Owner's name").optional(),
   ownerCnic: cnicInput.optional(),
 });
 
@@ -70,11 +78,11 @@ const riderFields = {
   serviceArea: z.string().trim().max(100).optional(),
   // Bicycles and rickshaws were removed on 2026-12-13; a pickup was added
   vehicleType: z.enum(VEHICLES, { errorMap: () => ({ message: 'Choose motorbike, car or pickup' }) }),
-  vehicleRegistration: z.string().trim().min(3, 'Enter the registration number').max(20).optional(),
+  vehicleRegistration: vehicleRegistration.optional(),
   maxServings: z.number().int().min(1).max(500, 'At most 500 servings').optional(),
-  drivingLicenceNumber: z.string().trim().min(5, 'Enter your driving licence number').max(30).optional(),
-  emergencyContactName: z.string().trim().min(2, 'Emergency contact name is required').max(100),
-  emergencyContactPhone: phone,
+  drivingLicenceNumber: drivingLicence.optional(),
+  emergencyContactName: personName('Emergency contact name'),
+  emergencyContactPhone: pkMobile('Emergency contact phone'),
   availableFromHour: hour.optional(),
   availableToHour: hour.optional(),
   workRadiusKm: z.number().min(1, 'At least 1 km').max(50, 'At most 50 km').optional(),
@@ -90,11 +98,20 @@ const riderSignup = z
   .object({
     ...riderFields,
     cnic: cnicInput,
+    // Required at sign-up since 2026-12-20: the admin checks it against the licence picture
+    drivingLicenceNumber: drivingLicence,
     acceptConduct: z.literal(true, { errorMap: () => ({ message: 'You must accept the Food Rider code of conduct' }) }),
   })
   .superRefine(bothHoursOrNone);
 const riderUpdate = z
-  .object({ ...riderFields, availableFromHour: hour.nullable(), availableToHour: hour.nullable(), acceptConduct: z.literal(true).optional() })
+  .object({
+    ...riderFields,
+    availableFromHour: hour.nullable(),
+    availableToHour: hour.nullable(),
+    acceptConduct: z.literal(true).optional(),
+    // Re-entering the CNIC (same person only) lets the admin and NGOs see it in full
+    cnic: cnicInput,
+  })
   .partial()
   .strict()
   .superRefine(bothHoursOrNone);
@@ -131,7 +148,7 @@ export const NOT_A_DONOR_MESSAGE =
 export const startOfToday = () => pkToday();
 
 const base = {
-  name: z.string().trim().min(2, 'Name is required').max(100),
+  name: personName('Your name'),
   email,
   password,
   phone: phone.optional(),
@@ -166,6 +183,15 @@ export const registerSchema = z.discriminatedUnion('role', [
     if (wrong) ctx.addIssue({ code: 'custom', path: ['organisation', 'licenceAuthority'], message: wrong });
   }
   if (data.role === 'NGO') for (const e of ngoRuleErrors(data.organisation)) ctx.addIssue({ code: 'custom', ...e });
+  if (data.organisation) pointTogether(data.organisation, { addIssue: (i) => ctx.addIssue({ ...i, path: ['organisation', ...i.path] }) });
+  if (data.role === 'VOLUNTEER') {
+    // Riders are called during tasks: a mobile number is required, and the emergency
+    // contact must be someone else
+    if (!data.phone) ctx.addIssue({ code: 'custom', path: ['phone'], message: 'Food Riders need a mobile number' });
+    else if (!pkMobile().safeParse(data.phone).success) ctx.addIssue({ code: 'custom', path: ['phone'], message: 'Food Riders need a Pakistani mobile number, e.g. 0300-1234567' });
+    if (samePhone(data.phone, data.volunteer.emergencyContactPhone)) ctx.addIssue({ code: 'custom', path: ['volunteer', 'emergencyContactPhone'], message: "The emergency contact must be someone else's phone number" });
+    if (data.volunteer.emergencyContactName && data.volunteer.emergencyContactName.toLowerCase() === data.name.toLowerCase()) ctx.addIssue({ code: 'custom', path: ['volunteer', 'emergencyContactName'], message: 'The emergency contact must be another person' });
+  }
 });
 
 // `portal` (optional): the login page the user used. A restaurant account on the NGO
@@ -179,7 +205,7 @@ export const loginSchema = z.object({
 
 export const updateMeSchema = z
   .object({
-    name: z.string().trim().min(2).max(100).optional(),
+    name: personName('Your name').optional(),
     phone: phone.optional().nullable(),
     organisation: organisation
       .extend({
@@ -187,13 +213,15 @@ export const updateMeSchema = z
         licenceAuthority: authority,
         licenceExpiresOn: z.coerce.date().nullable(),
         city: z.enum(['Islamabad', 'Rawalpindi']),
-        ownerName: z.string().trim().min(2).max(100),
+        ownerName: personName("Owner's name"),
         ownerCnic: cnicInput,
         ngoType: z.enum(NGO_TYPES),
         dailyCapacity: z.number().int().min(1).max(100000),
         beneficiaries: z.number().int().min(1).max(100000),
         serviceRadiusKm: z.number().min(0.5).max(200),
         showInDirectory: z.boolean(),
+        // Restaurants and marquees: shown on the public Partners page
+        partnerListed: z.boolean(),
         contactPhone: phone.nullable(),
         contactEmail: email.nullable(),
         description: z.string().trim().max(500).nullable(),

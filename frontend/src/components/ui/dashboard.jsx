@@ -1,18 +1,21 @@
 // The dashboard layout kit. Every signed-in page is built from these, so headings,
-// spacing and lists line up the same way for every role. The look is deliberately
-// restrained: white, hairline borders, one green accent used sparingly.
+// spacing and lists line up the same way for every role. Design v2 (2026-12-20): white
+// cards on a tinted page, icon badges, a gradient welcome banner and tile shortcuts.
 import { Link } from 'react-router-dom';
 import { ArrowUpRight, ChevronRight } from 'lucide-react';
 import { cx } from './index.jsx';
 
-/** A titled card. Pass pad={false} when the body is a list of rows. */
-export function Board({ title, description, action, pad = true, className, children }) {
+/** A titled card. Pass pad={false} when the body is a list of rows. icon: a lucide icon. */
+export function Board({ title, description, action, pad = true, className, children, icon: Icon, tone = 'green' }) {
   return (
     <section className={cx('panel flex flex-col overflow-hidden', className)}>
-      <header className="border-line flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b px-5 py-3.5">
-        <div className="min-w-0">
-          <h2 className="text-[0.95rem]">{title}</h2>
-          {description && <p className="text-ink-soft mt-0.5 text-[0.82rem]">{description}</p>}
+      <header className="border-line flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b px-5 py-3.5">
+        <div className="flex min-w-0 items-center gap-3">
+          {Icon && <span className="icon-chip sm" data-tone={tone}><Icon size={16} strokeWidth={2} aria-hidden /></span>}
+          <div className="min-w-0">
+            <h2 className="text-[1rem]">{title}</h2>
+            {description && <p className="text-ink-soft mt-0.5 text-[0.82rem]">{description}</p>}
+          </div>
         </div>
         {action && <div className="flex flex-wrap items-center gap-2">{action}</div>}
       </header>
@@ -42,39 +45,49 @@ export function greeting() {
   return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
 }
 
-/** The heading of each role's home page. */
-export function Welcome({ hello, title, description, actions }) {
+/**
+ * The heading of each role's home page: a deep-green banner with slowly drifting light.
+ * children (optional) sit under the text, e.g. a few key numbers.
+ */
+export function Welcome({ hello, title, description, actions, children }) {
   return (
-    <header className="mb-7 flex flex-wrap items-end justify-between gap-x-6 gap-y-4 pt-2">
-      <div className="min-w-0">
-        {hello && <p className="text-green mb-1.5 text-[0.85rem] font-semibold">{hello}</p>}
-        <h1 className="text-[1.65rem] sm:text-[1.9rem]">{title}</h1>
-        {description && <p className="text-ink-soft mt-1.5 max-w-[62ch] text-[0.95rem]">{description}</p>}
+    <header className="hero-banner page-enter mb-6 px-5 py-6 sm:px-7 sm:py-7">
+      <span className="hero-dots" aria-hidden />
+      <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-5">
+        <div className="min-w-0">
+          {hello && <p className="mb-2 inline-flex items-center gap-2 rounded-full bg-white/12 px-3 py-1 text-[0.8rem] font-semibold text-white/90"><span className="live-dot" aria-hidden />{hello}</p>}
+          <h1 className="text-[1.7rem] text-white sm:text-[2.1rem]">{title}</h1>
+          {description && <p className="mt-2 max-w-[62ch] text-[0.95rem] text-white/80">{description}</p>}
+        </div>
+        {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
       </div>
-      {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
+      {children && <div className="mt-6">{children}</div>}
     </header>
   );
 }
 
-/** Links to nearby tasks. items: { to, icon, label, hint } */
+const TONES = ['green', 'clay', 'blue', 'violet'];
+
+/** Links to nearby tasks, as tiles with icon badges. items: { to, icon, label, hint, tone } */
 export function Shortcuts({ items, title = 'Quick actions' }) {
   return (
-    <Board title={title} pad={false}>
-      <ul className="p-1.5">
-        {items.filter(Boolean).map(({ to, icon: Icon, label, hint }) => (
+    <section>
+      <h2 className="text-ink-soft mb-2.5 px-1 text-[0.8rem] font-semibold tracking-wide uppercase">{title}</h2>
+      <ul className="stagger grid gap-2.5">
+        {items.filter(Boolean).map(({ to, icon: Icon, label, hint, tone }, i) => (
           <li key={label}>
-            <Link to={to} className="group hover:bg-sand flex items-center gap-3 rounded-md px-3.5 py-2.5">
-              <Icon size={17} strokeWidth={1.7} className="text-green shrink-0" aria-hidden />
+            <Link to={to} className="tile group">
+              <span className="icon-chip sm" data-tone={tone ?? TONES[i % TONES.length]}><Icon size={16} strokeWidth={2} aria-hidden /></span>
               <span className="min-w-0 flex-1">
                 <span className="block text-[0.9rem] font-semibold">{label}</span>
-                {hint && <span className="text-ink-soft block text-[0.79rem]">{hint}</span>}
+                {hint && <span className="text-ink-soft block truncate text-[0.79rem]">{hint}</span>}
               </span>
-              <ChevronRight size={15} className="text-ink-soft opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" aria-hidden />
+              <ChevronRight size={16} className="tile-arrow text-ink-soft shrink-0" aria-hidden />
             </Link>
           </li>
         ))}
       </ul>
-    </Board>
+    </section>
   );
 }
 

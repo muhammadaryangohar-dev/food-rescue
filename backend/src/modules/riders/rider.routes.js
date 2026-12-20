@@ -2,6 +2,7 @@
 // switch on duty; NGOs approve, suspend or remove their riders and record rider pay.
 import { Router } from 'express';
 import { z } from 'zod';
+import { vehicleRegistration } from '../../lib/validators.js';
 import { authenticate, requireRole } from '../../middleware/auth.js';
 import { validate } from '../../middleware/validate.js';
 import { prisma } from '../../lib/prisma.js';
@@ -80,7 +81,7 @@ router.get('/me/earnings', requireRole('VOLUNTEER'), async (req, res) => {
 const vehicleBody = z
   .object({
     type: z.enum(['MOTORBIKE', 'CAR', 'PICKUP'], { errorMap: () => ({ message: 'Choose motorbike, car or pickup' }) }),
-    registrationNumber: z.string().trim().min(3).max(20).optional(),
+    registrationNumber: vehicleRegistration.optional(),
     maxServings: z.number().int().min(1).max(500).optional(),
   })
   .strict();
@@ -144,7 +145,7 @@ router.get(
 router.post(
   '/organisation/payouts/pay',
   requireRole('NGO'),
-  validate({ body: z.object({ taskIds: z.array(z.number().int().positive()).min(1).max(100) }).strict() }),
+  validate({ body: z.object({ taskIds: z.array(z.number().int().positive()).min(1).max(100).refine((a) => new Set(a).size === a.length, 'List each ride once') }).strict() }),
   async (req, res) => {
     res.json(await riders.markPaid(req.user, req.body.taskIds));
   },

@@ -537,6 +537,10 @@ export async function confirmPickup(user, id, { code, quantity, reasonCode, note
     if (asCollector) assertNotBlocked(user);
     const side = asDonor && !asCollector ? 'giver' : 'receiver';
     if (quantity > allocation.quantity) throw badRequest(`You can pick up at most ${allocation.quantity} servings`);
+    // Nothing handed over is not a pickup: the rider gives the task back, or a problem is reported
+    if (quantity === 0 && !task.handovers.some((h) => h.type === 'PICKUP')) {
+      throw badRequest('Nothing was handed over, so this is not a pickup. Give the task back (with a reason) or report a problem instead.', { code: 'NOTHING_PICKED_UP' });
+    }
 
     // Second side: the food has changed hands already, so only its count is added
     const existing = task.handovers.find((h) => h.type === 'PICKUP');
@@ -628,7 +632,8 @@ export async function confirmDelivery(user, id, { code, quantity, reasonCode, no
     // A pooled trip is ONE ride: its fare follows the whole route's length and is shared
     // equally by the trip's stops, each stop paying its share when it is delivered.
     let fare = {};
-    if (task.collectorType === 'VOLUNTEER') {
+    // No food delivered, no ride to pay (the NGO pays for completed deliveries only)
+    if (task.collectorType === 'VOLUNTEER' && quantity > 0) {
       if (task.tripKey && task.tripKm != null) {
         const stops = await tx.rescueTask.count({ where: { tripKey: task.tripKey } });
         fare = { rideDistanceKm: Math.round(task.tripKm * 10) / 10, fareRs: Math.round(fareForKm(task.tripKm) / Math.max(1, stops)) };

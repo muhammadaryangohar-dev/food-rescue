@@ -46,8 +46,9 @@ async function setup(actors, label, attempts, listingQty, each) {
     description: `[DEMO ${label}] Concurrency demonstration`,
     confirmedQuantity: listingQty,
     preparedAt: new Date(Date.now() - 10 * 60_000),
-    safeUntil: new Date(Date.now() + 4 * 3600_000),
-    collectionDeadline: new Date(Date.now() + 3 * 3600_000),
+    // within the listing rules: 2+ hours to collect, then 3+ hours to serve
+    safeUntil: new Date(Date.now() + 5.5 * 3600_000),
+    collectionDeadline: new Date(Date.now() + 2.25 * 3600_000),
     safetyConfirmed: true,
   });
   const requests = [];

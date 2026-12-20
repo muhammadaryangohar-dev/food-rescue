@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { ISLAMABAD_CENTRE } from '../../lib/constants.js';
+import { useT } from '../../context/PreferencesContext.jsx';
 
 const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -21,6 +22,7 @@ const kindOf = (p) => PIN_KINDS[p.kind] ?? PIN_KINDS.pickup;
  * the dashed straight line between stops.
  */
 export default function MapView({ markers = [], paths = null, onPick, route = false, height = 340, label = 'Map' }) {
+  const t = useT();
   const host = useRef(null);
   const map = useRef(null);
   const layer = useRef(null);
@@ -122,14 +124,14 @@ export default function MapView({ markers = [], paths = null, onPick, route = fa
       <div ref={host} style={{ height: big ? 'min(78vh, 760px)' : height }} className="w-full overflow-hidden rounded-md border border-line transition-[height]" role="application" aria-label={label} />
       <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[0.82rem] text-ink-soft">
         {kinds.length > 1 && kinds.map((k) => (
-          <span key={k} className="inline-flex items-center gap-1.5"><span className="inline-block size-3 rounded-full" style={{ background: PIN_KINDS[k].colour }} aria-hidden />{PIN_KINDS[k].legend}</span>
+          <span key={k} className="inline-flex items-center gap-1.5"><span className="inline-block size-3 rounded-full" style={{ background: PIN_KINDS[k].colour }} aria-hidden />{t(PIN_KINDS[k].legend)}</span>
         ))}
         <span className="ml-auto flex gap-3">
-          {shown > 1 && <button type="button" className="link cursor-pointer" onClick={() => fit(points.current)}>Show all</button>}
-          <button type="button" className="link cursor-pointer" onClick={() => setBig((v) => !v)}>{big ? 'Smaller map' : 'Enlarge map'}</button>
+          {shown > 1 && <button type="button" className="link cursor-pointer" onClick={() => fit(points.current)}>{t('Show all')}</button>}
+          <button type="button" className="link cursor-pointer" onClick={() => setBig((v) => !v)}>{big ? t('Smaller map') : t('Enlarge map')}</button>
         </span>
       </div>
-      {tilesFailed && <p className="mt-1.5 text-sm text-warn" role="status">Map images could not load. {onPick ? 'Choose an area from the list instead.' : 'The addresses and areas are listed on this page.'}</p>}
+      {tilesFailed && <p className="mt-1.5 text-sm text-warn" role="status">{t('Map images could not load.')} {onPick ? t('Choose an area from the list instead.') : t('The addresses and areas are listed on this page.')}</p>}
       {route && !(paths ?? []).some((p) => p?.line?.length > 1) && markers.filter((p) => p.kind !== 'rider').length > 1 && <p className="mt-1 text-[0.8rem] text-ink-soft">The dashed line shows the order of stops, not the road. Scroll to zoom; click a pin for details.</p>}
     </div>
   );

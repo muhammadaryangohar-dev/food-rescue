@@ -40,6 +40,24 @@ export function useApi(loader, deps = [], { poll = 0, enabled = true } = {}) {
     return () => clearInterval(timer);
   }, [poll, enabled, run]);
 
+  // Coming back to the tab or window: fetch fresh data at once, so a page left open
+  // (an offer, a delivery) never shows something that already changed. At most every 5 s.
+  const lastFocus = useRef(0);
+  useEffect(() => {
+    if (!enabled) return undefined;
+    const refresh = () => {
+      if (document.hidden || Date.now() - lastFocus.current < 5000) return;
+      lastFocus.current = Date.now();
+      run();
+    };
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [enabled, run]);
+
   return { ...state, reload: run };
 }
 

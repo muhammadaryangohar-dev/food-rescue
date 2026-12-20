@@ -9,6 +9,7 @@ import PublicLayout from './layouts/PublicLayout.jsx';
 import DashboardLayout, { RiderLayout } from './layouts/DashboardLayout.jsx';
 import Home from './pages/public/Home.jsx';
 import NgoDirectory from './pages/public/NgoDirectory.jsx';
+import Partners from './pages/public/Partners.jsx';
 import NotFound from './pages/public/NotFound.jsx';
 import AuthStage from './pages/auth/AuthStage.jsx';
 
@@ -47,6 +48,7 @@ const [NgoOverview, Discover, FoodDetail, Requests, NewRequest, RequestDetail, D
 const rider = () => import('./pages/volunteer/RiderPages.jsx');
 const [RiderHome, AvailableTasks, MyTasks, RiderOrganisations, RiderRecord] =
   ['RiderHome', 'AvailableTasks', 'MyTasks', 'RiderOrganisations', 'RiderRecord'].map((n) => from(rider, n));
+const Earnings = from(() => import('./pages/volunteer/Earnings.jsx'));
 
 const ops = () => import('./pages/admin/Operations.jsx');
 const [AdminOverview, Approvals, Monitoring, AdminReports] = ['AdminOverview', 'Approvals', 'Monitoring', 'AdminReports'].map((n) => from(ops, n));
@@ -71,7 +73,7 @@ class ErrorBoundary extends Component {
 
 function SessionGate({ children }) {
   const { status, error, refresh, logout } = useAuth();
-  if (status === 'loading') return <Loading label="Opening FoodRescue" className="min-h-dvh" />;
+  if (status === 'loading') return <Loading spinner label="Opening FoodRescue" className="min-h-dvh" />;
   if (status === 'error') {
     return (
       <div className="mx-auto max-w-lg px-4 py-20">
@@ -135,6 +137,7 @@ export default function App() {
           <Route element={<PublicLayout />}>
             <Route index element={<Home />} />
             <Route path="/ngos" element={<NgoDirectory />} />
+            <Route path="/partners" element={<Partners />} />
             <Route path="*" element={<NotFound />} />
           </Route>
           {/* One shared element for both addresses, so switching between them animates */}
@@ -196,6 +199,7 @@ export default function App() {
               <Route key="m" path="tasks" element={lazyPage(<MyTasks />)} />,
               <Route key="o" path="organisations" element={lazyPage(<RiderOrganisations />)} />,
               <Route key="rc" path="record" element={lazyPage(<RiderRecord />)} />,
+              <Route key="e" path="earnings" element={lazyPage(<Earnings />)} />,
               ...common(),
             ],
           })}

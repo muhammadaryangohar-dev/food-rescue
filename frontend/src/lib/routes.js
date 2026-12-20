@@ -19,6 +19,8 @@ export function resolveNotificationLink(link, user) {
     [/^\/organisation\/riders$/, () => `${base}/riders`],
     [/^\/rider\/applications$/, () => '/rider/organisations'],
     [/^\/rider\/record$/, () => '/rider/record'],
+    [/^\/rider\/earnings$/, () => '/rider/earnings'],
+    [/^\/rider\/organisations$/, () => '/rider/organisations'],
     [/^\/volunteer\/tasks$/, () => '/rider/available'],
     [/^\/(?:volunteer\/|ngo\/)?tasks\/(\d+)$/, (m) => `${base}/tasks/${m[1]}`],
     [/^\/allocations\/(\d+)$/, (m) => `${base}/offers/${m[1]}`],

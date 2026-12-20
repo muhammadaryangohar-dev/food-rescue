@@ -1,6 +1,7 @@
 // The "handover trail": the one visual signature of the dashboards. It shows where a
 // batch of food is on its way from a kitchen to an NGO, using only real statuses.
 import { Check, X } from 'lucide-react';
+import { useT } from '../../context/PreferencesContext.jsx';
 import { cx } from '../ui/index.jsx';
 
 const STEPS = ['Offered', 'Accepted', 'Collector set', 'Picked up', 'Delivered'];
@@ -30,11 +31,12 @@ export function trailSteps(status, task) {
 }
 
 export default function JourneyTrail({ status, task, compact }) {
+  const t = useT();
   const steps = trailSteps(status, task);
   const current = [...steps].reverse().find((s) => s.state !== 'later' && s.state !== 'next');
   if (compact) {
     return (
-      <div className="flex w-full max-w-[9rem] items-center gap-1" role="img" aria-label={`Progress: ${current?.label}`}>
+      <div className="flex w-full max-w-[9rem] items-center gap-1" role="img" aria-label={t('Progress: {step}', { step: current?.label ? t(current.label) : current?.label })}>
         {steps.map((s, i) => (
           <span key={i} className={cx('h-1.5 flex-1 rounded-full', s.state === 'done' && 'bg-green', s.state === 'next' && 'bg-clay', s.state === 'later' && 'bg-sand-deep', s.state === 'ended' && 'bg-danger')} />
         ))}
@@ -42,7 +44,7 @@ export default function JourneyTrail({ status, task, compact }) {
     );
   }
   return (
-    <ol className="flex flex-col sm:flex-row" aria-label="Progress of this food">
+    <ol className="flex flex-col sm:flex-row" aria-label={t('Progress of this food')}>
       {steps.map((s, i) => (
         <li key={i} className="relative flex flex-1 items-center gap-3 pb-4 last:pb-0 sm:flex-col sm:items-start sm:gap-2 sm:pb-0" aria-current={s.state === 'next' ? 'step' : undefined}>
           {i < steps.length - 1 && (
@@ -54,8 +56,8 @@ export default function JourneyTrail({ status, task, compact }) {
             {s.state === 'next' && <span className="size-2 rounded-full bg-clay-ink" />}
           </span>
           <span className={cx('text-sm sm:pr-3', s.state === 'later' ? 'text-ink-soft' : 'font-semibold')}>
-            {s.label}
-            <span className="sr-only">{s.state === 'done' ? ' (done)' : s.state === 'next' ? ' (next)' : s.state === 'later' ? ' (not yet)' : ''}</span>
+            {t(s.label)}
+            <span className="sr-only">{s.state === 'done' ? ` ${t('(done)')}` : s.state === 'next' ? ` ${t('(next)')}` : s.state === 'later' ? ` ${t('(not yet)')}` : ''}</span>
           </span>
         </li>
       ))}

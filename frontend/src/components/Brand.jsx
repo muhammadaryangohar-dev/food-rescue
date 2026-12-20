@@ -10,7 +10,8 @@ const BODY =
 const MIRROR = 'matrix(-1 0 0 1 1511 0)';
 
 const COLOURS = {
-  default: { left: '#1c322d', right: '#df7737', overlap: '#473e34' },
+  // var(): the dark figure turns light in dark mode (index.css --brand-ink)
+  default: { left: 'var(--brand-ink)', right: '#df7737', overlap: 'var(--brand-overlap)' },
   light: { left: '#ffffff', right: '#ee8845', overlap: '#f6c3a0' },
 };
 
@@ -22,30 +23,30 @@ export function Mark({ height = 30, light, className }) {
       <defs>
         <clipPath id={id}><path d={BODY} transform={MIRROR} /></clipPath>
       </defs>
-      <circle cx="614" cy="232" r="64" fill={c.left} />
-      <circle cx="897" cy="232" r="64" fill={c.right} />
-      <path d={BODY} fill={c.left} />
-      <path d={BODY} transform={MIRROR} fill={c.right} />
-      <path d={BODY} fill={c.overlap} clipPath={`url(#${id})`} />
+      <circle cx="614" cy="232" r="64" style={{ fill: c.left }} />
+      <circle cx="897" cy="232" r="64" style={{ fill: c.right }} />
+      <path d={BODY} style={{ fill: c.left }} />
+      <path d={BODY} transform={MIRROR} style={{ fill: c.right }} />
+      <path d={BODY} style={{ fill: c.overlap }} clipPath={`url(#${id})`} />
     </svg>
   );
 }
 
 export function Wordmark({ light, className }) {
   return (
-    <span className={cx('font-display leading-none tracking-[-0.025em]', light ? 'text-white' : 'text-[#1c322d]', className)}>
+    <span className={cx('font-display leading-none tracking-[-0.025em]', light ? 'text-white' : 'text-[var(--brand-ink)]', className)}>
       <span className="font-extrabold">Food</span><span className="font-normal">Rescue</span>
     </span>
   );
 }
 
 /** Horizontal lock-up for bars and sidebars; `stacked` matches the original artwork. */
-export default function Brand({ to = '/', light, stacked, size = 'md' }) {
+export default function Brand({ to = '/', light, stacked, size = 'md', markOnly }) {
   const small = size === 'sm';
   return (
     <Link to={to} className={cx('inline-flex shrink-0 items-center', stacked ? 'flex-col gap-3' : 'gap-2.5')} aria-label="FoodRescue home">
       <Mark light={light} height={stacked ? 64 : small ? 24 : 30} />
-      <Wordmark light={light} className={stacked ? 'text-3xl' : small ? 'text-[1.2rem]' : 'text-[1.4rem]'} />
+      {!markOnly && <Wordmark light={light} className={stacked ? 'text-3xl' : small ? 'text-[1.2rem]' : 'text-[1.4rem]'} />}
     </Link>
   );
 }

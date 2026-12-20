@@ -8,15 +8,21 @@
 //   - The planned quantity and forecastShown never change after that.
 //   - Actual figures (prepared, sold, wasted) are entered on or after the day, and lock
 //     ACTUALS_EDIT_DAYS days later.
-//   - Prevention credit is capped (see forecast.js).
+//   - Prevention credit is capped (see forecast.js), and none is given when the forecast was
+//     only an estimate (new dish, short history).
+//   - Cooking more on the day is an extra batch with a reason; the plan stays as it was.
 import { prisma } from '../../lib/prisma.js';
 import { badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
 import { pkToday } from '../../lib/time.js';
 import { surplusWarning, preventedServings, wasteRatio } from './forecast.js';
-import { predictDemand, exceptionIndex, builtInSpecialDays } from './demand.js';
+import { predictDemand, exceptionIndex, builtInSpecialDays, shortageWarning, walkInDemand } from './demand.js';
+import { EXTRA_BATCH_REASONS, reasonText } from '../../lib/reasons.js';
 
 export const PLAN_AHEAD_DAYS = 7;
 export const ACTUALS_EDIT_DAYS = 2;
+export const BOOK_AHEAD_DAYS = 60;
+// A new dish is expected to sell about this share of the restaurant's similar dishes at first
+export const NEW_ITEM_SHARE = 0.6;
 const DAY_MS = 24 * 3_600_000;
 
 export const toDateOnly = (s) => new Date(`${s}T00:00:00.000Z`);
@@ -37,15 +43,36 @@ function requireRestaurant(user) {
   }
 }
 
+/** Prevention credit: none when the forecast shown was only an estimate. */
+export const preventedFor = (r) => (r.forecastEstimated ? 0 : preventedServings(r));
+
 /** One record with its derived numbers. */
 export function recordView(r) {
+  const extra = (r.extraBatches ?? []).reduce((t, b) => t + b.servings, 0);
   return {
     ...r,
     date: dateLabel(r.date),
     warning: surplusWarning(r.planned, r.forecastShown),
-    prevented: preventedServings(r),
+    shortageWarning: shortageWarning(r.planned, r.forecastShown),
+    extraServings: extra,
+    plannedWithExtra: r.planned + extra,
+    prevented: preventedFor(r),
     wasteRatio: r.wasted !== null && r.prepared ? wasteRatio(r.wasted, r.prepared) : null,
   };
+}
+
+/**
+ * Warnings for a plan against its forecast: too much (waste) or too little (running out).
+ * When the dish often sold out and nobody recorded the customers turned away, real demand
+ * may be higher than the forecast, so the waste warning is softened.
+ */
+export function planWarnings(planned, f) {
+  const warning = surplusWarning(planned, f.forecast);
+  if (warning && f.stockouts?.count >= 2 && !f.stockouts.recordedMissed) {
+    warning.level = 'LOW';
+    warning.message += ` You sold out on ${f.stockouts.count} of the last ${f.stockouts.of} days like this one, so customers you could not serve may make up the difference. Enter "customers turned away" when you run out.`;
+  }
+  return { warning, shortageWarning: shortageWarning(planned, f.forecast) };
 }
 
 // ---------------------------------------------------------------- menu items
@@ -64,8 +91,9 @@ export async function createItem(user, { name, categoryId }) {
   if (user.role === 'DONOR' && category.scope !== 'ALL' && category.scope !== wanted) {
     throw badRequest(wanted === 'EVENT' ? `${category.name} is a restaurant category. Marquees choose from the event food categories.` : `${category.name} is an event (marquee) category. Choose a restaurant category.`);
   }
-  const exists = await prisma.foodItem.findUnique({ where: { organisationId_name: { organisationId: orgId, name } } });
-  if (exists) throw conflict(`You already have a menu item called "${name}"`);
+  // "Biryani" and "biryani" are the same dish: one history, one forecast
+  const exists = await prisma.foodItem.findFirst({ where: { organisationId: orgId, name: { equals: name, mode: 'insensitive' } } });
+  if (exists) throw conflict(`You already have a menu item called "${exists.name}"`);
   return prisma.foodItem.create({ data: { organisationId: orgId, name, categoryId }, include: { category: true } });
 }
 
@@ -89,22 +117,76 @@ async function exceptionsFor(organisationId, from, to) {
   return exceptionIndex(recorded, years);
 }
 
+/** Servings of a booking for one dish: listed dishes, or the guests spread by usual sales. */
+export function bookedServings(booking, itemId, shares) {
+  const listed = Array.isArray(booking.items) ? booking.items : [];
+  if (listed.length) return listed.filter((x) => x.foodItemId === itemId).reduce((t, x) => t + x.servings, 0);
+  return Math.round(booking.guests * (shares.get(itemId) ?? 0));
+}
+
+/** Each dish's share of the restaurant's usual sales (last 28 days); equal when unknown. */
+function salesShares(items, history, date) {
+  const since = date.getTime() - 28 * DAY_MS;
+  const avgOf = (id) => {
+    const xs = history.filter((h) => h.foodItemId === id && h.sold !== null && new Date(h.date).getTime() >= since).map((h) => h.sold);
+    return xs.length ? xs.reduce((t, x) => t + x, 0) / xs.length : 0;
+  };
+  const avgs = new Map(items.map((i) => [i.id, avgOf(i.id)]));
+  const total = [...avgs.values()].reduce((t, x) => t + x, 0);
+  return new Map(items.map((i) => [i.id, total > 0 ? avgs.get(i.id) / total : 1 / items.length]));
+}
+
 /**
- * Forecast for each item on a day: Member 2's weekday forecast as the base, adjusted for
- * exception days, weekday/weekend, season and the bakery case (demand.js).
- * items: [{ id, organisationId, category: { name } }]
+ * A dish without enough history (new on the menu): its own few recent days, otherwise
+ * NEW_ITEM_SHARE of the restaurant's similar dishes (same category). Marked as an estimate.
  */
-async function forecastsFor(items, date) {
-  if (!items.length) return new Map();
+function estimateNewItem(item, ownHistory, peers, date) {
+  const recent = ownHistory.filter((h) => h.sold !== null && date - new Date(h.date) <= 14 * DAY_MS).map(walkInDemand);
+  if (recent.length) {
+    return { walkIn: Math.round(recent.reduce((t, r) => t + r.sold, 0) / recent.length), method: 'SHORT_HISTORY', note: `New on the menu: estimated from its ${recent.length} recorded day(s). The forecast improves after 2 weeks of the same weekday.` };
+  }
+  const similar = peers.filter((p) => p.categoryId === item.categoryId && p.forecast.walkIn !== null);
+  if (similar.length) {
+    const avgPeer = similar.reduce((t, p) => t + p.forecast.walkIn, 0) / similar.length;
+    return { walkIn: Math.round(avgPeer * NEW_ITEM_SHARE), method: 'NEW_ITEM', note: `New dish: estimated at ${Math.round(NEW_ITEM_SHARE * 100)}% of your similar dishes (${similar.map((p) => p.name).join(', ')}). No prevention credit until it has its own history.` };
+  }
+  return null;
+}
+
+/**
+ * Forecast for every menu item of a restaurant on a day: Member 2's weekday forecast as the
+ * base, adjusted by demand.js, plus bookings, plus an estimate for new dishes.
+ * Returns Map<itemId, forecast> (forecast.estimated = true for an estimate).
+ */
+async function forecastsFor(organisationId, date) {
+  const items = await prisma.foodItem.findMany({ where: { organisationId }, include: { category: true }, orderBy: { name: 'asc' } });
+  if (!items.length) return { items, forecasts: new Map(), bookings: [] };
   const from = new Date(date.getTime() - HISTORY_DAYS * DAY_MS);
-  const history = await prisma.dailyFoodRecord.findMany({
-    where: { foodItemId: { in: items.map((i) => i.id) }, date: { gte: from, lt: date } },
-    select: { foodItemId: true, date: true, sold: true, soldOut: true },
-  });
+  const [history, bookings] = await Promise.all([
+    prisma.dailyFoodRecord.findMany({
+      where: { foodItemId: { in: items.map((i) => i.id) }, date: { gte: from, lt: date } },
+      select: { foodItemId: true, date: true, sold: true, soldOut: true, missedDemand: true },
+    }),
+    prisma.booking.findMany({ where: { organisationId, date: { gte: from, lte: date } } }),
+  ]);
+  const shares = salesShares(items, history, date);
+  const bookingsOn = (day) => bookings.filter((b) => dateLabel(b.date) === dateLabel(day));
+  const bookedOn = (day, itemId) => bookingsOn(day).reduce((t, b) => t + bookedServings(b, itemId, shares), 0);
+
   const byItem = new Map(items.map((i) => [i.id, []]));
-  for (const h of history) byItem.get(h.foodItemId).push(h);
-  const exceptions = await exceptionsFor(items[0].organisationId, from, date);
-  return new Map(items.map((i) => [i.id, predictDemand(date, byItem.get(i.id), exceptions, i.category?.name)]));
+  for (const h of history) byItem.get(h.foodItemId).push({ ...h, booked: bookedOn(h.date, h.foodItemId) });
+  const exceptions = await exceptionsFor(organisationId, from, date);
+  const forecasts = new Map(items.map((i) => [i.id, { ...predictDemand(date, byItem.get(i.id), exceptions, i.category?.name, { booked: bookedOn(date, i.id) }), estimated: false }]));
+
+  const peers = items.map((i) => ({ ...i, forecast: forecasts.get(i.id) }));
+  for (const i of items) {
+    const f = forecasts.get(i.id);
+    if (f.forecast !== null) continue;
+    const est = estimateNewItem(i, byItem.get(i.id), peers, date);
+    if (!est) continue;
+    forecasts.set(i.id, { ...f, forecast: est.walkIn + f.booked, walkIn: est.walkIn, baseForecast: est.walkIn, estimated: true, note: [est.note, f.booked ? `${f.booked} booked serving(s) added.` : null].filter(Boolean).join(' '), factors: { method: est.method } });
+  }
+  return { items, forecasts, bookings: bookingsOn(date) };
 }
 
 /** Forecast for every menu item on a date (default: today in Pakistan), with that day's record. */
@@ -112,15 +194,15 @@ export async function getForecast(user, { date, organisationId } = {}) {
   requireRestaurant(user);
   const orgId = ownOrgId(user, organisationId);
   const day = date ? toDateOnly(date) : pkToday();
-  const items = await prisma.foodItem.findMany({ where: { organisationId: orgId }, include: { category: true }, orderBy: { name: 'asc' } });
-  const forecasts = await forecastsFor(items, day);
+  const { items, forecasts, bookings } = await forecastsFor(orgId, day);
   const todays = (await exceptionsFor(orgId, day, day)).get(dateLabel(day)) ?? [];
-  const records = await prisma.dailyFoodRecord.findMany({ where: { foodItemId: { in: items.map((i) => i.id) }, date: day } });
+  const records = await prisma.dailyFoodRecord.findMany({ where: { foodItemId: { in: items.map((i) => i.id) }, date: day }, include: { extraBatches: true } });
   const recordByItem = new Map(records.map((r) => [r.foodItemId, r]));
   return {
     date: dateLabel(day),
     weekday: day.toLocaleDateString('en-GB', { weekday: 'long', timeZone: 'UTC' }),
     exceptions: todays.map((e) => ({ kind: e.kind, label: e.label })),
+    bookings: bookings.map(bookingView),
     items: items.map((item) => {
       const f = forecasts.get(item.id);
       const rec = recordByItem.get(item.id);
@@ -128,7 +210,12 @@ export async function getForecast(user, { date, organisationId } = {}) {
         foodItem: { id: item.id, name: item.name, category: item.category.name },
         forecast: f.forecast,
         baseForecast: f.baseForecast,
+        walkIn: f.walkIn,
+        booked: f.booked,
+        estimated: f.estimated,
         factors: f.factors,
+        unusualDays: f.unusualDays ?? [],
+        stockouts: f.stockouts ?? null,
         basedOn: f.basedOn.map((b) => ({ ...b, date: dateLabel(b.date) })),
         note: f.note,
         record: rec ? recordView(rec) : null,
@@ -154,13 +241,13 @@ export async function savePlan(user, { foodItemId, date, planned }) {
       code: 'PLAN_LOCKED',
     });
   }
-  const f = (await forecastsFor([item], day)).get(foodItemId);
-  const record = await prisma.dailyFoodRecord.create({ data: { foodItemId, date: day, planned, forecastShown: f.forecast } });
-  return { foodItem: { id: item.id, name: item.name }, forecast: f.forecast, note: f.note, record: recordView(record) };
+  const f = (await forecastsFor(item.organisationId, day)).forecasts.get(foodItemId);
+  const record = await prisma.dailyFoodRecord.create({ data: { foodItemId, date: day, planned, forecastShown: f.forecast, forecastEstimated: !!f.estimated } });
+  return { foodItem: { id: item.id, name: item.name }, forecast: f.forecast, estimated: !!f.estimated, note: f.note, ...planWarnings(planned, f), record: recordView(record) };
 }
 
 /** Enter what was actually prepared, sold and wasted (on or after the day). */
-export async function saveActuals(user, { foodItemId, date, prepared, sold, wasted, wasteReason, soldOut }) {
+export async function saveActuals(user, { foodItemId, date, prepared, sold, wasted, wasteReason, soldOut, missedDemand }) {
   requireRestaurant(user);
   await loadOwnItem(user, foodItemId);
   const day = toDateOnly(date);
@@ -178,7 +265,13 @@ export async function saveActuals(user, { foodItemId, date, prepared, sold, wast
     wasted: wasted ?? record.wasted,
     soldOut: soldOut ?? record.soldOut,
     wasteReason: wasteReason ?? record.wasteReason,
+    missedDemand: missedDemand !== undefined ? missedDemand : record.missedDemand,
   };
+  // Customers turned away only make sense when the dish sold out
+  if (!next.soldOut) {
+    if (missedDemand) throw badRequest('Customers turned away can only be entered when the dish sold out');
+    next.missedDemand = null;
+  }
   if (next.prepared === null) throw badRequest('Enter how much was prepared');
   if (next.sold !== null && next.sold > next.prepared) throw badRequest('Sold cannot be more than prepared');
   if (next.sold !== null && wasted === undefined && record.wasted === null) next.wasted = next.prepared - next.sold;
@@ -186,9 +279,12 @@ export async function saveActuals(user, { foodItemId, date, prepared, sold, wast
   if (next.sold !== null && next.wasted !== null && next.sold + next.wasted > next.prepared) {
     throw badRequest('Sold plus wasted cannot be more than prepared');
   }
+  if (next.soldOut && next.sold !== null && next.prepared !== null && next.sold < next.prepared) {
+    throw badRequest(`Sold out means everything was sold: sold (${next.sold}) should equal prepared (${next.prepared}). Untick "sold out" if food was left over.`);
+  }
   if (next.soldOut && next.wasted) throw badRequest('A sold-out item cannot also have waste');
 
-  const updated = await prisma.dailyFoodRecord.update({ where: { id: record.id }, data: next });
+  const updated = await prisma.dailyFoodRecord.update({ where: { id: record.id }, data: next, include: { extraBatches: true } });
   return recordView(updated);
 }
 
@@ -199,7 +295,7 @@ export async function listRecords(user, { from, to, foodItemId, organisationId }
   const start = from ? toDateOnly(from) : new Date(end.getTime() - 13 * DAY_MS);
   const records = await prisma.dailyFoodRecord.findMany({
     where: { foodItem: { organisationId: orgId }, ...(foodItemId ? { foodItemId } : {}), date: { gte: start, lte: end } },
-    include: { foodItem: { select: { id: true, name: true } } },
+    include: { foodItem: { select: { id: true, name: true } }, extraBatches: true },
     orderBy: [{ date: 'desc' }, { foodItemId: 'asc' }],
   });
   return records.map(recordView);
@@ -249,7 +345,7 @@ export function summariseRecords(records, { from, to, donated = new Map() }) {
   const perItem = new Map();
   const perWeek = new Map();
   for (const r of records) {
-    const prevented = preventedServings(r);
+    const prevented = preventedFor(r);
     const add = (t) => {
       t.planned += r.planned;
       t.prepared += r.prepared ?? 0;
@@ -336,5 +432,87 @@ export async function removeException(user, id) {
   if (!row) throw notFound('Exception day');
   if (user.role !== 'ADMIN' && row.organisationId !== user.organisationId) throw forbidden('This exception day is not yours');
   await prisma.demandException.delete({ where: { id } });
+  return { removed: id };
+}
+
+// ---------------------------------------------------------------- more customers on the day
+
+/**
+ * Cook more than planned on the day (a rush, a group without booking...). The plan and the
+ * forecast shown stay locked; the extra is recorded with its reason, so the waste ratio and
+ * the Prevented counter stay honest and the forecast can learn from the busy day.
+ */
+export async function addExtraBatch(user, { foodItemId, date, servings, reasonCode, note }) {
+  requireRestaurant(user);
+  await loadOwnItem(user, foodItemId);
+  const day = toDateOnly(date);
+  const today = pkToday();
+  if (day > today || day < new Date(today.getTime() - DAY_MS)) throw badRequest('An extra batch is recorded on the day (or the day after, before closing the records)');
+  const record = await prisma.dailyFoodRecord.findUnique({ where: { foodItemId_date: { foodItemId, date: day } }, include: { extraBatches: true } });
+  if (!record) throw notFound('Plan for this item and day (save the plan first)');
+  // The same batch sent twice (a double click), or extra cooking far beyond the day's plan
+  const recent = record.extraBatches.find((b) => b.servings === servings && Date.now() - new Date(b.createdAt) < 60_000);
+  if (recent) throw conflict('This extra batch was just recorded. Refresh to see it.');
+  const limit = 3 * Math.max(record.planned, record.forecastShown ?? 0, 10);
+  const already = record.extraBatches.reduce((t, b) => t + b.servings, 0);
+  if (already + servings > limit) throw badRequest(`Extra batches can add at most ${limit} servings on top of a plan of ${record.planned} (already ${already}). Check the number.`);
+  let text;
+  try {
+    text = reasonText(EXTRA_BATCH_REASONS, reasonCode, note);
+  } catch (err) {
+    throw badRequest(err.message);
+  }
+  await prisma.extraBatch.create({ data: { recordId: record.id, servings, reasonCode, note: note ?? null, createdById: user.id } });
+  const updated = await prisma.dailyFoodRecord.findUnique({ where: { id: record.id }, include: { extraBatches: { orderBy: { createdAt: 'asc' } } } });
+  return { record: recordView(updated), reason: text };
+}
+
+// ---------------------------------------------------------------- bookings (known groups)
+
+function bookingView(b) {
+  return { id: b.id, date: dateLabel(b.date), guests: b.guests, label: b.label, items: Array.isArray(b.items) ? b.items : [], createdAt: b.createdAt };
+}
+
+export async function listBookings(user, { from, to, organisationId } = {}) {
+  requireRestaurant(user);
+  const orgId = ownOrgId(user, organisationId);
+  const start = from ? toDateOnly(from) : pkToday();
+  const end = to ? toDateOnly(to) : new Date(start.getTime() + 30 * DAY_MS);
+  const rows = await prisma.booking.findMany({ where: { organisationId: orgId, date: { gte: start, lte: end } }, orderBy: [{ date: 'asc' }, { id: 'asc' }] });
+  return { from: dateLabel(start), to: dateLabel(end), bookings: rows.map(bookingView) };
+}
+
+/** A known group for a day. items (optional): which dishes and how many servings. */
+export async function addBooking(user, { date, guests, label, items = [] }) {
+  requireRestaurant(user);
+  const orgId = ownOrgId(user);
+  const day = toDateOnly(date);
+  const today = pkToday();
+  if (day < today) throw badRequest('A booking is for today or a later day');
+  if (day > new Date(today.getTime() + BOOK_AHEAD_DAYS * DAY_MS)) throw badRequest(`Bookings can be entered at most ${BOOK_AHEAD_DAYS} days ahead`);
+  // Each guest eats a few servings at most (rice, curry, bread): more is a typing mistake
+  const listed = items.reduce((t, x) => t + x.servings, 0);
+  if (listed > guests * 3) throw badRequest(`${listed} servings for ${guests} guests is more than 3 per guest. Check the numbers.`);
+  const twin = await prisma.booking.findFirst({ where: { organisationId: orgId, date: day, label: { equals: label, mode: 'insensitive' } } });
+  if (twin) throw conflict(`"${twin.label}" is already booked for that day`);
+  if (items.length) {
+    const ids = [...new Set(items.map((x) => x.foodItemId))];
+    if (ids.length !== items.length) throw badRequest('List each dish once');
+    const own = await prisma.foodItem.count({ where: { id: { in: ids }, organisationId: orgId } });
+    if (own !== ids.length) throw badRequest('Choose dishes from your own menu');
+  }
+  const row = await prisma.booking.create({ data: { organisationId: orgId, date: day, guests, label, items: items.length ? items : undefined, createdById: user.id } });
+  // A plan already saved for that day does not change (it is locked); say so
+  const planned = await prisma.dailyFoodRecord.count({ where: { date: day, foodItem: { organisationId: orgId } } });
+  return { booking: bookingView(row), note: planned ? 'Plans already saved for this day stay as they are: add an extra batch on the day if needed.' : null };
+}
+
+export async function removeBooking(user, id) {
+  requireRestaurant(user);
+  const row = await prisma.booking.findUnique({ where: { id } });
+  if (!row) throw notFound('Booking');
+  if (user.role !== 'ADMIN' && row.organisationId !== user.organisationId) throw forbidden('This booking is not yours');
+  if (row.date < pkToday()) throw conflict('Past bookings are kept: they explain the busy day in the history');
+  await prisma.booking.delete({ where: { id } });
   return { removed: id };
 }

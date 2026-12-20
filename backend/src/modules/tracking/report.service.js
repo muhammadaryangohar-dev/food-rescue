@@ -19,6 +19,14 @@ export async function createReport(user, { allocationId, type, description }) {
   const allocation = await prisma.allocation.findUnique({ where: { id: allocationId }, include: ALLOC_FOR_ACCESS });
   if (!allocation) throw notFound('Allocation');
   if (!canViewAllocation(user, allocation)) throw forbidden('You can only report on allocations you are involved in');
+  // A report must fit what has happened so far, and is filed once (admins are notified each time)
+  const AFTER_PICKUP = ['NOT_DELIVERED', 'QUANTITY_MISMATCH']; // bad food can be spotted at the restaurant too
+  if (AFTER_PICKUP.includes(type) && !['PICKED_UP', 'DELIVERED', 'FAILED'].includes(allocation.status)) {
+    throw badRequest('This problem can only be reported after the food was picked up');
+  }
+  if (type === 'NO_SHOW' && !allocation.task) throw badRequest('There is no collection to miss yet: the offer has not been accepted');
+  const open = await prisma.report.findFirst({ where: { reporterId: user.id, allocationId, type, status: 'OPEN' } });
+  if (open) throw conflict(`You already reported this (report #${open.id}). An administrator is looking at it.`);
 
   return prisma.$transaction(async (tx) => {
     const report = await tx.report.create({ data: { reporterId: user.id, allocationId, type, description } });

@@ -24,7 +24,7 @@ const signup = (overrides = {}) => ({
   password: 'Password123',
   phone: '0300-0099001',
   role: 'VOLUNTEER',
-  volunteer: { cnic: '99999-1234567-8', vehicleType: 'MOTORBIKE', emergencyContactName: 'Father of Test Rider', emergencyContactPhone: '0300-0099002', acceptConduct: true, ...overrides },
+  volunteer: { cnic: '99999-1234567-8', vehicleType: 'MOTORBIKE', drivingLicenceNumber: 'ISB-DL-100001', emergencyContactName: 'Father of Test Rider', emergencyContactPhone: '0300-0099002', acceptConduct: true, ...overrides },
 });
 
 /** Give back whatever a rider holds, so a test starts from a clean slate. */
@@ -35,11 +35,13 @@ async function releaseAll(email) {
 }
 
 /** An accepted task from a donor account to an NGO account (default Savour Foods -> Rizq). */
-async function taskFrom(donorEmail, { quantity = 20, safeHours = 4, ngoEmail = 'ngo@foodrescue.test' } = {}) {
-  const listing = await createListing(await user(donorEmail), {
+async function taskFrom(donorEmail, { quantity = 20, safeHours = 5.25, ngoEmail = 'ngo@foodrescue.test' } = {}) {
+  let listing = await createListing(await user(donorEmail), {
     categoryId: 1, description: 'Test food', confirmedQuantity: quantity + 10,
-    preparedAt: new Date(Date.now() - 30 * 60_000), safeUntil: inHours(safeHours), collectionDeadline: inHours(Math.min(3, safeHours - 0.5)), safetyConfirmed: true,
+    preparedAt: new Date(Date.now() - 30 * 60_000), safeUntil: inHours(5.25), collectionDeadline: inHours(2), safetyConfirmed: true,
   });
+  // Food close to its safe time is made by ageing a valid listing (the API refuses to create it)
+  if (safeHours !== 5.25) listing = await prisma.surplusListing.update({ where: { id: listing.id }, data: { safeUntil: inHours(safeHours), collectionDeadline: inHours(Math.min(2, safeHours - 0.5)) } });
   const r = await makeRequest({ quantity, email: ngoEmail });
   const a = await createAllocation({ listingId: listing.id, requestId: r.id, quantity });
   return (await acceptAllocation(await user(ngoEmail), a.id)).task;
@@ -57,7 +59,7 @@ afterAll(() => prisma.$disconnect());
 
 describe('sign-up', () => {
   it('needs CNIC, vehicle, emergency contact and the code of conduct; bicycles and rickshaws are gone', async () => {
-    for (const missing of ['cnic', 'vehicleType', 'emergencyContactPhone']) {
+    for (const missing of ['cnic', 'vehicleType', 'emergencyContactPhone', 'drivingLicenceNumber']) {
       const body = signup();
       delete body.volunteer[missing];
       expect((await request(app).post('/api/auth/register').send(body)).status).toBe(400);
@@ -65,11 +67,17 @@ describe('sign-up', () => {
     expect((await request(app).post('/api/auth/register').send(signup({ acceptConduct: false }))).status).toBe(400);
     expect((await request(app).post('/api/auth/register').send(signup({ cnic: '12345' }))).status).toBe(400);
     expect((await request(app).post('/api/auth/register').send(signup({ emergencyContactPhone: '0300-0099001' }))).status).toBe(400); // own phone
+    expect((await request(app).post('/api/auth/register').send(signup({ emergencyContactPhone: '+92 300 0099001' }))).status).toBe(400); // own phone, other format
+    for (const bad of [{ drivingLicenceNumber: 'abc' }, { drivingLicenceNumber: 'DL-TEST-01' }, { emergencyContactPhone: '12345' }, { emergencyContactPhone: '051-1234567' }, { emergencyContactName: '12345' }, { emergencyContactName: 'Test Rider' }, { vehicleRegistration: '???' }]) {
+      expect((await request(app).post('/api/auth/register').send(signup(bad))).status).toBe(400);
+    }
+    expect((await request(app).post('/api/auth/register').send({ ...signup(), phone: undefined })).status).toBe(400); // riders need a mobile
+    expect((await request(app).post('/api/auth/register').send({ ...signup(), name: '1234' })).status).toBe(400);
     for (const vehicleType of ['BICYCLE', 'RICKSHAW']) expect((await request(app).post('/api/auth/register').send(signup({ vehicleType }))).status).toBe(400);
   });
 
   it('stores only a fingerprint of the CNIC, one CNIC = one account, and the vehicle becomes the active vehicle', async () => {
-    const res = await request(app).post('/api/auth/register').send(signup({ vehicleType: 'PICKUP', vehicleRegistration: 'RIC-123', drivingLicenceNumber: 'DL-TEST-01' }));
+    const res = await request(app).post('/api/auth/register').send(signup({ vehicleType: 'PICKUP', vehicleRegistration: 'RIC-123', drivingLicenceNumber: 'ISB-DL-100002' }));
     expect(res.status).toBe(201);
     expect(res.body.user.verified).toBe(false);
     expect(res.body.user.volunteerProfile).toMatchObject({ cnicLast4: '5678', vehicleType: 'PICKUP', maxServings: 300, onDuty: false, adminCheckStatus: 'PENDING' });
@@ -103,6 +111,19 @@ describe('profile edits', () => {
   });
 });
 
+describe('full CNIC: encrypted, shown in full only to the admin and NGOs, re-entry by the same person', () => {
+  it('a rider re-enters the CNIC: same person only, never shown to the rider in other answers', async () => {
+    const res = await request(app).post('/api/auth/register').send(signup({ cnic: '99999-1111222-3' }));
+    const tok = res.body.token;
+    expect(JSON.stringify(res.body)).not.toContain('1111222');
+    const row = await prisma.volunteerProfile.findUnique({ where: { id: res.body.user.volunteerProfile.id }, omit: { cnicEncrypted: false } });
+    expect(row.cnicEncrypted).toMatch(/^v1:/);
+    expect(row.cnicEncrypted).not.toContain('1111222');
+    expect((await request(app).patch('/api/auth/me').set(auth(tok)).send({ volunteer: { cnic: '99999-4444555-3' } })).status).toBe(400); // another person
+    expect((await request(app).patch('/api/auth/me').set(auth(tok)).send({ volunteer: { cnic: '99999-1111222-3' } })).status).toBe(200);
+  });
+});
+
 describe('admin check first, then up to 3 NGOs', () => {
   let rider, riderId, membershipId;
   beforeAll(async () => {
@@ -120,20 +141,28 @@ describe('admin check first, then up to 3 NGOs', () => {
     const status = (await request(app).get('/api/riders/me/status').set(auth(rider))).body.status;
     expect(status.adminCheck.status).toBe('PENDING');
     expect(status.canApply).toBe(false);
-    expect(status.missingDocuments).toEqual(expect.arrayContaining(['DRIVING_LICENCE_NUMBER', 'RIDER_CNIC', 'RIDER_FACE']));
+    expect(status.missingDocuments).toEqual(expect.arrayContaining(['RIDER_CNIC', 'RIDER_FACE']));
   });
 
-  it('the admin check needs the driving licence number and a reason code to reject', async () => {
+  it('the admin approves once, only with every document; a reason code is needed to reject', async () => {
     const admin = await login('admin@foodrescue.test');
-    expect((await request(app).patch(`/api/admin/volunteers/${riderId}/verification`).set(auth(admin)).send({ status: 'VERIFIED' })).status).toBe(400);
-    await request(app).patch('/api/auth/me').set(auth(rider)).send({ volunteer: { drivingLicenceNumber: 'DL-TEST-77' } });
+    const early = await request(app).patch(`/api/admin/volunteers/${riderId}/verification`).set(auth(admin)).send({ status: 'VERIFIED' });
+    expect(early.status).toBe(400);
+    expect(early.body.error.details).toMatchObject({ code: 'DOCUMENTS_MISSING' });
+    expect(early.body.error.message).toMatch(/CNIC picture/);
+    await request(app).patch('/api/auth/me').set(auth(rider)).send({ volunteer: { drivingLicenceNumber: 'ISB-DL-770077' } });
     // Pictures the admin and the NGOs look at
     const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
     for (const kind of ['RIDER_CNIC', 'RIDER_FACE', 'DRIVING_LICENCE']) {
       expect((await request(app).post('/api/documents').set(auth(rider)).send({ kind, mimeType: 'image/png', dataBase64: PNG })).status).toBe(201);
     }
+    const vehicle = await prisma.riderVehicle.findFirst({ where: { volunteerId: riderId } });
+    expect((await request(app).post('/api/documents').set(auth(rider)).send({ kind: 'VEHICLE_DOCUMENT', vehicleId: vehicle.id, mimeType: 'image/png', dataBase64: PNG })).status).toBe(201);
     const queue = (await request(app).get('/api/admin/verifications').set(auth(admin))).body.volunteers;
-    expect(queue.find((v) => v.id === riderId).documents.map((d) => d.kind)).toEqual(expect.arrayContaining(['RIDER_CNIC', 'RIDER_FACE']));
+    const queued = queue.find((v) => v.id === riderId);
+    expect(queued.documents.map((d) => d.kind)).toEqual(expect.arrayContaining(['RIDER_CNIC', 'RIDER_FACE']));
+    expect(queued).toMatchObject({ cnic: '99999-7654321-0', cnicFull: true, missing: [] }); // the admin sees the full CNIC
+    expect(queued.cnicEncrypted).toBeUndefined();
     expect((await request(app).patch(`/api/admin/volunteers/${riderId}/verification`).set(auth(admin)).send({ status: 'VERIFIED' })).status).toBe(200);
     const me = (await request(app).get('/api/auth/me').set(auth(rider))).body.user;
     expect(me.volunteerProfile.adminCheckStatus).toBe('VERIFIED');
@@ -168,7 +197,7 @@ describe('admin check first, then up to 3 NGOs', () => {
     const ngo = await login('ngo@foodrescue.test'); // Rizq
     const list = (await request(app).get('/api/riders/organisation?status=PENDING').set(auth(ngo))).body.riders;
     const mine = list.find((m) => m.id === membershipId);
-    expect(mine.rider).toMatchObject({ name: 'Test Rider', cnicLast4: '3210', vehicleType: 'MOTORBIKE', drivingLicenceNumber: 'DL-TEST-77' });
+    expect(mine.rider).toMatchObject({ name: 'Test Rider', cnicLast4: '3210', cnic: '99999-7654321-0', vehicleType: 'MOTORBIKE', drivingLicenceNumber: 'ISB-DL-770077' });
     expect(mine.rider.documents.map((d) => d.kind)).toEqual(expect.arrayContaining(['RIDER_FACE', 'RIDER_CNIC']));
     expect(mine.rider.emergencyContact).toBeNull();
     // The NGO can open the rider's face photo

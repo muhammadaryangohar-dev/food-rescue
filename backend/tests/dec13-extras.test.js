@@ -20,7 +20,7 @@ const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwA
 const listingFor = async (email, quantity = 30) =>
   createListing(await user(email), {
     categoryId: 1, description: 'Test food', confirmedQuantity: quantity,
-    preparedAt: new Date(Date.now() - 30 * 60_000), safeUntil: inHours(4), collectionDeadline: inHours(3), safetyConfirmed: true,
+    preparedAt: new Date(Date.now() - 30 * 60_000), safeUntil: inHours(5.25), collectionDeadline: inHours(2), safetyConfirmed: true,
   });
 
 /** Two accepted tasks for Rizq from two donors. */
@@ -124,7 +124,7 @@ describe('8. riders waiting too long for the admin check', () => {
   it('admins are reminded once after RIDER_CHECK_HOURS', async () => {
     const res = await request(app).post('/api/auth/register').send({
       name: 'Waiting Rider', email: 'waiting@test.local', password: 'Password123', phone: '0300-0011223', role: 'VOLUNTEER',
-      volunteer: { cnic: '99999-5555555-5', vehicleType: 'CAR', emergencyContactName: 'Brother', emergencyContactPhone: '0300-0011224', acceptConduct: true },
+      volunteer: { cnic: '99999-5555555-5', vehicleType: 'CAR', drivingLicenceNumber: 'RWP-DL-55555', emergencyContactName: 'Ahmed Khan', emergencyContactPhone: '0300-0011224', acceptConduct: true },
     });
     expect(res.status).toBe(201);
     await prisma.user.update({ where: { email: 'waiting@test.local' }, data: { createdAt: new Date(Date.now() - 25 * 3_600_000) } });

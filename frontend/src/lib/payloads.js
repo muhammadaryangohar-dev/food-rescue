@@ -120,7 +120,11 @@ export function requestBody(f) {
   });
 }
 
-export function eventBody(f) {
+/**
+ * withPlans false leaves `plans` out: on an edit the server then rescales the existing dishes
+ * to a new guest count, which it does not do when it receives a plan.
+ */
+export function eventBody(f, { withPlans = true } = {}) {
   return {
     ...compact({
       eventType: f.eventType,
@@ -130,8 +134,13 @@ export function eventBody(f) {
       expectedGuests: int(f.expectedGuests),
       servingsPerGuest: int(f.servingsPerGuest),
     }),
-    plans: f.plans.filter((p) => p.foodItemId && p.plannedServings).map((p) => ({ foodItemId: Number(p.foodItemId), plannedServings: Number(p.plannedServings) })),
+    ...(withPlans ? { plans: planLines(f.plans) } : {}),
   };
+}
+
+/** The dish lines as the API wants them; also used to tell whether the plan was edited. */
+export function planLines(plans) {
+  return plans.filter((p) => p.foodItemId && p.plannedServings).map((p) => ({ foodItemId: Number(p.foodItemId), plannedServings: Number(p.plannedServings) }));
 }
 
 export function leftoversBody(rows, safetyConfirmed) {
@@ -152,7 +161,7 @@ export function leftoversBody(rows, safetyConfirmed) {
 }
 
 export function actualsBody(foodItemId, day, f) {
-  return compact({
+  const body = compact({
     foodItemId,
     date: day,
     prepared: int(f.prepared),
@@ -161,4 +170,8 @@ export function actualsBody(foodItemId, day, f) {
     wasteReason: text(f.wasteReason),
     soldOut: !!f.soldOut,
   });
+  // Customers turned away only on a sold-out day. Set after compact(), which drops nulls:
+  // null is how an emptied field clears the earlier value
+  body.missedDemand = f.soldOut ? int(f.missedDemand) ?? null : null;
+  return body;
 }

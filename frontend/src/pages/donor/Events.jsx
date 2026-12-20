@@ -1,38 +1,65 @@
 // Marquees and caterers: an agenda of events, event planning, and leftover confirmation.
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { Bike, CalendarDays, CircleCheckBig, KeyRound, ListChecks, Plus, Soup, Trash2, UtensilsCrossed, ClipboardCheck } from 'lucide-react';
+import { CalendarDays, CalendarPlus, CircleCheckBig, KeyRound, ListChecks, Plus, Soup, Trash2, UtensilsCrossed, ClipboardCheck, Clock3, UsersRound, PartyPopper, HandHeart, Hourglass } from 'lucide-react';
 import { allocationApi, eventApi, foodApi, insightApi, taskApi } from '../../api/index.js';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { useT } from '../../context/PreferencesContext.jsx';
 import { useAction } from '../../context/ToastContext.jsx';
 import { useApi, useNow, useTitle } from '../../hooks/useApi.js';
-import { eventBody, leftoversBody } from '../../lib/payloads.js';
-import { dateTime, fromLocalInput, num, relative, time, toLocalInput } from '../../lib/format.js';
+import { eventBody, leftoversBody, planLines } from '../../lib/payloads.js';
+import { isWhole } from '../../lib/validate.js';
+import { dateTime, fromLocalInput, num, time, toLocalInput } from '../../lib/format.js';
 import { EVENT_TYPE_LABEL } from '../../lib/constants.js';
-import { Async, Button, ButtonLink, Checkbox, ConfirmDialog, DataTable, EmptyState, Field, Figures, FormError, Input, Notice, PageHeader, Panel, Section, Select, Status, Tabs } from '../../components/ui/index.jsx';
+import { Async, Button, ButtonLink, Checkbox, ConfirmDialog, DataTable, EmptyState, Field, Figures, FormError, Input, Notice, PageHeader, Select, Skeleton, Status, Tabs, Tag, cx } from '../../components/ui/index.jsx';
 import { VerificationNotice, useCategories } from '../../components/domain/Common.jsx';
 import { Board, BoardEmpty, BoardLink, Columns, Shortcuts, Welcome, greeting } from '../../components/ui/dashboard.jsx';
 import { NewMenuItem } from './Planner.jsx';
+import { FormFooter, HeroStats, SectionTitle } from './DonorKit.jsx';
 import { PickupBoard, awaitingPickup } from './Handovers.jsx';
 
 const started = (e, now) => new Date(e.date).getTime() <= now;
 const monthOf = (d) => new Intl.DateTimeFormat('en-GB', { month: 'short', timeZone: 'Asia/Karachi' }).format(new Date(d));
 const dayOf = (d) => new Intl.DateTimeFormat('en-GB', { day: 'numeric', timeZone: 'Asia/Karachi' }).format(new Date(d));
+const weekdayOf = (d) => new Intl.DateTimeFormat('en-GB', { weekday: 'long', timeZone: 'Asia/Karachi' }).format(new Date(d));
 
-/** A run of events with a calendar-leaf date: the caterer's main view. `bare` fits inside a Board. */
-function EventRows({ events, action, bare }) {
+/** "in 3 days", "in 5 h", "started 2 h ago": the countdown on an event card. */
+function countdown(date, now, t) {
+  const diff = new Date(date).getTime() - now;
+  const abs = Math.abs(diff);
+  const n = abs < 3_600_000 ? Math.max(1, Math.round(abs / 60_000)) : abs < 172_800_000 ? Math.round(abs / 3_600_000) : Math.round(abs / 86_400_000);
+  const unit = abs < 3_600_000 ? 'min' : abs < 172_800_000 ? 'h' : 'days';
+  return diff >= 0 ? t(`in {n} ${unit}`, { n }) : t(`started {n} ${unit} ago`, { n });
+}
+
+/** The calendar-leaf date used on every event. */
+function DateLeaf({ date, tone = 'sand' }) {
+  const t = useT();
   return (
-    <ol className={bare ? 'divide-line divide-y' : 'panel divide-line divide-y'}>
+    <span className={cx('crop-arch grid h-16 w-14 shrink-0 content-center text-center', tone === 'clay' ? 'bg-[var(--color-surface)]' : 'bg-sand')} aria-hidden>
+      <span className="font-display text-green block text-xl leading-none font-extrabold">{dayOf(date)}</span>
+      <span className="text-clay-ink text-xs font-bold">{t(monthOf(date))}</span>
+    </span>
+  );
+}
+
+const typeLabel = (e, t) => (e.eventType ? t(EVENT_TYPE_LABEL[e.eventType] ?? e.eventType) : null);
+
+/** A run of events with a calendar-leaf date: the full events list. */
+function EventRows({ events, action }) {
+  const t = useT();
+  return (
+    <ol className="panel divide-line stagger divide-y overflow-hidden">
       {events.map((e) => (
-        <li key={e.id} className="flex flex-wrap items-center gap-4 px-4 py-4 sm:px-5">
-          <span className="crop-arch bg-sand grid h-16 w-14 shrink-0 content-center text-center" aria-hidden>
-            <span className="font-display text-green block text-xl leading-none font-extrabold">{dayOf(e.date)}</span>
-            <span className="text-clay-ink text-xs font-bold">{monthOf(e.date)}</span>
-          </span>
+        <li key={e.id} className="hover:bg-green-soft/40 flex flex-wrap items-center gap-4 px-4 py-4 transition-colors sm:px-5">
+          <DateLeaf date={e.date} />
           <div className="min-w-0 flex-1 basis-44">
-            <Link to={`/caterer/events/${e.id}`} className="link">{e.name}</Link>
-            <p className="text-ink-soft text-sm">{e.eventType ? `${EVENT_TYPE_LABEL[e.eventType]} · ` : ""}{time(e.date)} · {e.venue} · {num(e.expectedGuests)} guests</p>
-            <p className="text-ink-soft text-[0.82rem]">{e.estimate.plannedServings} servings planned for about {e.estimate.neededServings} needed{e.listings.length > 0 && ` · ${e.listings.length} leftover listing(s)`}</p>
+            <Link to={`/caterer/events/${e.id}`} className="font-display text-[1rem] font-semibold hover:underline">{e.name}</Link>
+            <p className="text-ink-soft text-sm">{typeLabel(e, t) && `${typeLabel(e, t)} · `}{time(e.date)} · {e.venue} · {t('{n} guests', { n: num(e.expectedGuests) })}</p>
+            <p className="text-ink-soft text-[0.82rem]">
+              {t('{planned} servings planned for about {needed} needed', { planned: num(e.estimate.plannedServings), needed: num(e.estimate.neededServings) })}
+              {e.listings.length > 0 && ` · ${t('{n} leftover listing(s)', { n: e.listings.length })}`}
+            </p>
           </div>
           <div className="flex flex-wrap items-center gap-2"><Status value={e.status} />{action?.(e)}</div>
         </li>
@@ -41,8 +68,54 @@ function EventRows({ events, action, bare }) {
   );
 }
 
+/** One upcoming event as a card: type, guests, date and a countdown. */
+function EventCard({ event: e, now, waiting, verified }) {
+  const t = useT();
+  const soon = !waiting && new Date(e.date).getTime() - now < 86_400_000;
+  return (
+    <li className={cx('panel panel-link flex flex-col gap-3 p-4', waiting && 'bg-clay-soft border-clay/60')}>
+      <div className="flex items-start gap-3.5">
+        <DateLeaf date={e.date} tone={waiting ? 'clay' : 'sand'} />
+        <div className="min-w-0 flex-1">
+          <Link to={`/caterer/events/${e.id}`} className="font-display line-clamp-2 text-[1rem] font-semibold hover:underline">{e.name}</Link>
+          <p className="text-ink-soft text-[0.82rem]">{t(weekdayOf(e.date))} · {time(e.date)}</p>
+          <p className="text-ink-soft truncate text-[0.82rem]" title={e.venue}>{e.venue}</p>
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {typeLabel(e, t) && <Tag tone="info" icon={false}>{typeLabel(e, t)}</Tag>}
+        <Tag tone="neutral" icon={UsersRound}>{t('{n} guests', { n: num(e.expectedGuests) })}</Tag>
+        <Tag tone={waiting ? 'warn' : soon ? 'active' : 'neutral'} icon={Clock3}>{countdown(e.date, now, t)}</Tag>
+      </div>
+      <p className="text-ink-soft border-line/70 border-t pt-2.5 text-[0.8rem]">
+        {t('{planned} servings planned for about {needed} needed', { planned: num(e.estimate.plannedServings), needed: num(e.estimate.neededServings) })}
+        {e.estimate.overPlanned > 0 && <span className="text-clay-ink font-semibold"> · {t('{n} above need', { n: num(e.estimate.overPlanned) })}</span>}
+      </p>
+      {waiting && verified && (
+        <Link className="btn btn-primary btn-sm mt-auto self-start" to={`/caterer/events/${e.id}#leftovers`}><ClipboardCheck size={15} aria-hidden />{t('Confirm leftovers')}</Link>
+      )}
+    </li>
+  );
+}
+
+function CardsSkeleton() {
+  const t = useT();
+  return (
+    <div className="grid gap-3 sm:grid-cols-2" role="status" aria-live="polite">
+      <span className="sr-only">{t('Loading events')}…</span>
+      {[0, 1, 2, 3].map((i) => (
+        <div key={i} className="panel grid gap-3 p-4" style={{ opacity: 1 - i * 0.18 }}>
+          <div className="flex gap-3"><Skeleton className="h-16 w-14 !rounded-full" /><div className="grid flex-1 gap-2"><Skeleton className="h-4 w-4/5" /><Skeleton className="h-3 w-3/5" /></div></div>
+          <Skeleton className="h-5 w-full" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function CatererOverview() {
   useTitle('Agenda');
+  const t = useT();
   const { user } = useAuth();
   const now = useNow(60_000);
   const events = useApi(() => eventApi.list(), []);
@@ -50,54 +123,80 @@ export function CatererOverview() {
   const offers = useApi(() => allocationApi.list({ status: 'PROPOSED,ACCEPTED,PICKED_UP' }), [], { poll: 45_000 });
   const impact = useApi(() => insightApi.impact({ scope: 'mine', days: 30 }), []);
   const waiting = awaitingPickup(tasks.data ?? []);
+  const allEvents = events.data ?? null;
+  const upcomingCount = allEvents ? allEvents.filter((e) => e.status === 'PLANNED' && !started(e, now)).length : '-';
+  const toConfirm = allEvents ? allEvents.filter((e) => e.status !== 'CONFIRMED' && started(e, now)).length : '-';
 
   return (
     <>
-      <Welcome hello={`${greeting()}, ${user.name.split(' ')[0]}`} title="Your event agenda" description="Plan the food, and when an event ends, pass on what was left."
-        actions={user.verified && <ButtonLink to="/caterer/events/new" variant="accent"><Plus size={17} aria-hidden />Plan an event</ButtonLink>} />
+      <Welcome hello={`${t(greeting())}, ${user.name.split(' ')[0]}`} title={t('Your event agenda')} description={t('Plan the food, and when an event ends, pass on what was left.')}
+        actions={user.verified && <ButtonLink to="/caterer/events/new" variant="accent"><Plus size={17} aria-hidden />{t('Plan an event')}</ButtonLink>}>
+        <HeroStats items={[
+          { label: t('Coming up'), value: upcomingCount, icon: CalendarDays },
+          { label: t('Leftovers to confirm'), value: toConfirm, icon: Hourglass },
+          { label: t('Ready to hand over'), value: tasks.data ? waiting.length : '-', icon: KeyRound },
+          impact.data && { label: t('Rescued, 30 days'), value: num(impact.data.totals.rescued), icon: HandHeart },
+        ]} />
+      </Welcome>
       <VerificationNotice />
-      {impact.data && (
-        <Figures className="mb-5" items={[
-          { label: 'Rescued, 30 days', value: num(impact.data.totals.rescued), note: `${impact.data.totals.deliveries} verified deliveries`, icon: CircleCheckBig },
-          { label: 'Listed, 30 days', value: num(impact.data.totals.listed), note: 'servings offered to NGOs', icon: Soup },
-          { label: 'Lost, 30 days', value: num(impact.data.totals.lost), note: 'expired or lost on the way', icon: Trash2 },
-          { label: 'Offers in progress', value: offers.data?.length ?? '-', note: 'with NGOs now', icon: ListChecks },
+      {impact.loading ? <Skeleton className="mb-6 h-[6.5rem] w-full !rounded-[var(--radius-lg)]" /> : impact.data && (
+        <Figures className="mb-6" items={[
+          { label: t('Rescued, 30 days'), value: num(impact.data.totals.rescued), note: t('{n} verified deliveries', { n: num(impact.data.totals.deliveries) }), icon: CircleCheckBig, chip: 'green' },
+          { label: t('Listed, 30 days'), value: num(impact.data.totals.listed), note: t('servings offered to NGOs'), icon: Soup, chip: 'clay' },
+          { label: t('Offers in progress'), value: offers.data?.length ?? '-', note: t('with NGOs now'), icon: ListChecks, chip: 'blue' },
+          { label: t('Lost, 30 days'), value: num(impact.data.totals.lost), note: t('expired or lost on the way'), icon: Trash2, chip: impact.data.totals.lost > 0 ? 'red' : 'violet', tone: impact.data.totals.lost > 0 ? 'warn' : undefined },
         ]} />
       )}
 
       <Columns aside={(
         <>
           {waiting.length > 0 && (
-            <Board title="Leaving your venue now" icon={KeyRound} pad={false}>
+            <Board title={t('Leaving your venue now')} icon={KeyRound} tone="clay" pad={false} action={<BoardLink to="/caterer/handovers">{t('All handovers')}</BoardLink>}>
               <PickupBoard tasks={waiting.slice(0, 3)} base="/caterer" />
             </Board>
           )}
-          <Shortcuts items={[
-            { to: '/caterer/listings', icon: Soup, label: 'Donations', hint: 'Everything you have offered' },
-            { to: '/caterer/handovers', icon: KeyRound, label: 'Pickup codes', hint: 'Show a code at handover' },
-            { to: '/caterer/riders', icon: Bike, label: 'Food Riders', hint: 'Applications and your team' },
+          <Shortcuts title={t('Quick actions')} items={[
+            user.verified && { to: '/caterer/events/new', icon: Plus, label: t('Plan an event'), hint: t('See how much food it really needs') },
+            { to: '/caterer/events', icon: CalendarDays, label: t('All events'), hint: t('Planned, held and confirmed') },
+            { to: '/caterer/listings', icon: Soup, label: t('Donations'), hint: t('Everything you have offered') },
+            { to: '/caterer/handovers', icon: KeyRound, label: t('Handovers'), hint: t('Enter the rider\'s pickup code') },
           ]} />
         </>
       )}>
-        <Async query={events} loadingLabel="Loading events">
-          {(all) => {
-            const follow = all.filter((e) => e.status !== 'CONFIRMED' && started(e, now)).sort((a, b) => new Date(a.date) - new Date(b.date));
-            const upcoming = all.filter((e) => e.status === 'PLANNED' && !started(e, now)).sort((a, b) => new Date(a.date) - new Date(b.date));
-            return (
-              <>
-                {follow.length > 0 && (
-                  <Board title="Waiting for your leftovers" description="These events have started. Confirm what is left while it is still safe." icon={ClipboardCheck} pad={false}>
-                    <EventRows bare events={follow} action={(e) => user.verified && <Link className="btn btn-primary btn-sm" to={`/caterer/events/${e.id}#leftovers`}>Confirm leftovers</Link>} />
-                  </Board>
-                )}
-                <Board title="Coming up" icon={CalendarDays} pad={false} action={<BoardLink to="/caterer/events">All events</BoardLink>}>
-                  {upcoming.length ? <EventRows bare events={upcoming.slice(0, 5)} action={(e) => <span className="text-sm font-bold">{relative(e.date, now)}</span>} />
-                    : <BoardEmpty icon={CalendarDays} title="No upcoming events">Plan an event to see how much food it really needs.</BoardEmpty>}
-                </Board>
-              </>
-            );
-          }}
-        </Async>
+        {events.loading ? <CardsSkeleton /> : (
+          <Async query={events} loadingLabel={t('Loading events')}>
+            {(all) => {
+              const follow = all.filter((e) => e.status !== 'CONFIRMED' && started(e, now)).sort((a, b) => new Date(a.date) - new Date(b.date));
+              const upcoming = all.filter((e) => e.status === 'PLANNED' && !started(e, now)).sort((a, b) => new Date(a.date) - new Date(b.date));
+              return (
+                <div className="grid gap-5">
+                  {follow.length > 0 && (
+                    <section aria-labelledby="leftovers-heading">
+                      <SectionTitle id="leftovers-heading" icon={Hourglass} tone="clay" title={t('Waiting for your leftovers')} description={t('These events have started. Confirm what is left while it is still safe.')}
+                        action={<Tag tone="warn">{t('{n} to confirm', { n: follow.length })}</Tag>} />
+                      <ul className="stagger grid auto-rows-fr gap-3 sm:grid-cols-2">
+                        {follow.map((e) => <EventCard key={e.id} event={e} now={now} waiting verified={user.verified} />)}
+                      </ul>
+                    </section>
+                  )}
+                  <section aria-labelledby="upcoming-heading">
+                    <SectionTitle id="upcoming-heading" icon={PartyPopper} title={t('Coming up')} action={<BoardLink to="/caterer/events">{t('All events')}</BoardLink>} />
+                    {upcoming.length ? (
+                      <ul className="stagger grid auto-rows-fr gap-3 sm:grid-cols-2">
+                        {upcoming.slice(0, 6).map((e) => <EventCard key={e.id} event={e} now={now} />)}
+                      </ul>
+                    ) : (
+                      <EmptyState compact icon={CalendarDays} title={t('No upcoming events')} action={user.verified && <ButtonLink to="/caterer/events/new" size="sm">{t('Plan an event')}</ButtonLink>}
+                        tips={[t('Plan each booking with its guest count: the suggested menu shows how much food it really needs.'), t('When the event ends, confirm the leftovers so a nearby NGO can collect them.')]}>
+                        {t('Plan an event to see how much food it really needs.')}
+                      </EmptyState>
+                    )}
+                  </section>
+                </div>
+              );
+            }}
+          </Async>
+        )}
       </Columns>
     </>
   );
@@ -105,21 +204,26 @@ export function CatererOverview() {
 
 export function Events() {
   useTitle('Events');
+  const t = useT();
   const { user } = useAuth();
   const query = useApi(() => eventApi.list(), []);
   const [tab, setTab] = useState('ALL');
   return (
     <>
-      <PageHeader title="Events" description="Every event and where it stands." actions={user.verified && <ButtonLink to="/caterer/events/new"><Plus size={17} aria-hidden />Plan an event</ButtonLink>} />
+      <PageHeader icon={CalendarDays} title={t('Events')} description={t('Every event and where it stands.')} actions={user.verified && <ButtonLink to="/caterer/events/new"><Plus size={17} aria-hidden />{t('Plan an event')}</ButtonLink>} />
       <VerificationNotice />
-      <Async query={query}>
+      <Async query={query} loadingLabel={t('Loading events')}>
         {(all) => {
           const rows = all.filter((e) => tab === 'ALL' || e.status === tab);
           const count = (s) => all.filter((e) => e.status === s).length;
           return (
             <>
-              <div className="mb-4"><Tabs value={tab} onChange={setTab} options={[['ALL', 'All', all.length], ['PLANNED', 'Planned', count('PLANNED')], ['COMPLETED', 'Held', count('COMPLETED')], ['CONFIRMED', 'Confirmed', count('CONFIRMED')]]} /></div>
-              {rows.length ? <EventRows events={rows} /> : <EmptyState icon={CalendarDays} title="No events here">Events you plan appear in this list.</EmptyState>}
+              <div className="toolbar"><Tabs label={t('Filter')} value={tab} onChange={setTab} options={[['ALL', t('All'), all.length], ['PLANNED', t('Planned'), count('PLANNED')], ['COMPLETED', t('Held'), count('COMPLETED')], ['CONFIRMED', t('Confirmed'), count('CONFIRMED')]]} /></div>
+              {rows.length ? <EventRows key={tab} events={rows} /> : (
+                <EmptyState icon={CalendarDays} title={t('No events here')} tips={tab === 'ALL' ? [t('Plan each booking with its guest count.'), t('After the event, confirm the leftovers so they reach an NGO.')] : undefined}>
+                  {t('Events you plan appear in this list.')}
+                </EmptyState>
+              )}
             </>
           );
         }}
@@ -128,19 +232,30 @@ export function Events() {
   );
 }
 
+
 // ---------------------------------------------------------------- create / edit
+
+// Server limits (backend event.routes.js)
+const MAX_DISHES = 50;
+const MAX_LEFTOVER_LINES = 30;
+const MAX_SERVINGS = 100000;
+
+// Comparable snapshot of the form, to tell whether anything was edited
+const formKey = (f) => JSON.stringify({ ...f, useSuggestedMenu: undefined, plans: f.plans.map((p) => [p.foodItemId, String(p.plannedServings).trim()]) });
 
 const blankEvent = () => ({ eventType: '', name: '', date: toLocalInput(Date.now() + 86_400_000), venue: '', expectedGuests: '', servingsPerGuest: '1', plans: [], useSuggestedMenu: true });
 
 export function EventForm() {
   const { id } = useParams();
   const editing = !!id;
-  useTitle(editing ? 'Edit event' : 'Plan an event');
+  const t = useT();
+  useTitle(editing ? t('Edit event') : t('Plan an event'));
   const { user } = useAuth();
   const navigate = useNavigate();
   const existing = useApi(() => eventApi.get(id), [id], { enabled: editing });
   const items = useApi(() => foodApi.items(), [], { enabled: user.verified });
   const [f, setF] = useState(blankEvent);
+  const [loaded, setLoaded] = useState(null); // the saved event as form values (edit mode)
   const [errors, setErrors] = useState({});
   const [error, setError] = useState(null);
   const [adding, setAdding] = useState(false);
@@ -151,8 +266,12 @@ export function EventForm() {
   useEffect(() => {
     const e = existing.data;
     if (!e) return;
-    setF({ eventType: e.eventType ?? '', useSuggestedMenu: false, name: e.name, date: toLocalInput(e.date), venue: e.venue, expectedGuests: String(e.expectedGuests), servingsPerGuest: String(e.servingsPerGuest), plans: e.foodPlans.map((p) => ({ foodItemId: String(p.foodItemId), plannedServings: String(p.plannedServings) })) });
+    const values = { eventType: e.eventType ?? '', useSuggestedMenu: false, name: e.name, date: toLocalInput(e.date), venue: e.venue, expectedGuests: String(e.expectedGuests), servingsPerGuest: String(e.servingsPerGuest), plans: e.foodPlans.map((p) => ({ foodItemId: String(p.foodItemId), plannedServings: String(p.plannedServings) })) };
+    setF(values);
+    setLoaded(values);
   }, [existing.data]);
+  const dirty = editing && !!loaded && formKey(f) !== formKey(loaded);
+  const plansChanged = !!loaded && JSON.stringify(planLines(f.plans)) !== JSON.stringify(planLines(loaded.plans));
 
   // Same arithmetic as the server's estimate, shown while typing
   const needed = Math.ceil(Math.round(Number(f.expectedGuests || 0) * Number(f.servingsPerGuest || 0) * 100) / 100);
@@ -161,22 +280,25 @@ export function EventForm() {
   const submit = (e) => {
     e.preventDefault();
     const found = {};
-    if (f.name.trim().length < 3) found.name = 'At least 3 characters';
-    if (!fromLocalInput(f.date)) found.date = 'Enter the date and time';
-    if (f.venue.trim().length < 3) found.venue = 'At least 3 characters';
-    if (!Number.isInteger(Number(f.expectedGuests)) || Number(f.expectedGuests) < 1) found.expectedGuests = 'At least 1 guest';
-    if (!(Number(f.servingsPerGuest) >= 0.1 && Number(f.servingsPerGuest) <= 10)) found.servingsPerGuest = 'Between 0.1 and 10';
+    if (f.name.trim().length < 3) found.name = t('At least 3 characters');
+    if (!fromLocalInput(f.date)) found.date = t('Enter the date and time');
+    // A new event is planned ahead; an existing one may be corrected after its date
+    else if (!editing && new Date(fromLocalInput(f.date)).getTime() <= Date.now()) found.date = t('Choose a date and time in the future');
+    if (f.venue.trim().length < 3) found.venue = t('At least 3 characters');
+    if (!isWhole(f.expectedGuests, 1, MAX_SERVINGS)) found.expectedGuests = t('A whole number of guests from 1 to {max}', { max: num(MAX_SERVINGS) });
+    if (!(Number(f.servingsPerGuest) >= 0.1 && Number(f.servingsPerGuest) <= 10)) found.servingsPerGuest = t('Between 0.1 and 10');
     const chosen = f.plans.filter((p) => p.foodItemId);
-    if (new Set(chosen.map((p) => p.foodItemId)).size !== chosen.length) found.plans = 'Each menu item can appear only once in a food plan';
-    if (f.plans.some((p) => !p.foodItemId || !(Number(p.plannedServings) >= 1))) found.plans = 'Choose a dish and at least 1 serving on every line, or remove the line';
-    if (!f.eventType) found.eventType = 'Choose the kind of event';
+    if (new Set(chosen.map((p) => p.foodItemId)).size !== chosen.length) found.plans = t('Each menu item can appear only once in a food plan');
+    if (f.plans.some((p) => !p.foodItemId || !isWhole(p.plannedServings, 1, MAX_SERVINGS))) found.plans = t('Choose a dish and a whole number of servings (1 to {max}) on every line, or remove the line', { max: num(MAX_SERVINGS) });
+    if (f.plans.length > MAX_DISHES) found.plans = t('A food plan has at most {n} dishes', { n: MAX_DISHES });
+    if (!f.eventType) found.eventType = t('Choose the kind of event');
     setErrors(found);
     setError(null);
     if (Object.keys(found).length) return;
     // A new event with no dishes chosen starts from the suggested menu for its type
     const createBody = { ...eventBody(f), ...(f.useSuggestedMenu && f.plans.length === 0 ? { useSuggestedMenu: true } : {}) };
-    run(() => (editing ? eventApi.update(id, eventBody(f)) : eventApi.create(createBody)), {
-      success: editing ? 'Event updated.' : 'Event planned.',
+    run(() => (editing ? eventApi.update(id, eventBody(f, { withPlans: plansChanged })) : eventApi.create(createBody)), {
+      success: editing ? t('Event updated.') : t('Event planned.'),
       onDone: (saved) => navigate(`/caterer/events/${saved.id}`),
       onError: (err) => { setError(err); setErrors(err.fieldErrors); return true; },
     });
@@ -186,38 +308,41 @@ export function EventForm() {
 
   return (
     <div className="max-w-3xl">
-      <PageHeader back={[editing ? `/caterer/events/${id}` : '/caterer', 'Back']} title={editing ? 'Edit event' : 'Plan an event'} />
+      <PageHeader back={[editing ? `/caterer/events/${id}` : '/caterer', t('Back')]} icon={editing ? CalendarDays : CalendarPlus} title={editing ? t('Edit event') : t('Plan an event')}
+        description={t('Plan the food with the guest count, so you cook what the event really needs.')} />
       <VerificationNotice />
       <form onSubmit={submit} noValidate className="grid gap-5">
         <FormError error={error} />
-        <Panel className="grid gap-4 sm:grid-cols-2">
-          <Field label="Kind of event" error={errors.eventType}><Select {...bind('eventType')} placeholder="Choose one" options={Object.entries(EVENT_TYPE_LABEL)} /></Field>
-          <Field label="Event name" error={errors.name}><Input {...bind('name')} placeholder="e.g. Walima reception" maxLength={120} /></Field>
-          <Field label="Date and time" hint="Pakistan time" error={errors.date}><Input type="datetime-local" {...bind('date')} /></Field>
-          <Field label="Venue" error={errors.venue}><Input {...bind('venue')} maxLength={200} /></Field>
-          <Field label="Expected guests" error={errors.expectedGuests}><Input type="number" min={1} inputMode="numeric" {...bind('expectedGuests')} /></Field>
-          <Field label="Servings per guest" error={errors.servingsPerGuest}><Input type="number" min={0.1} max={10} step="0.1" {...bind('servingsPerGuest')} /></Field>
-        </Panel>
-        <Panel>
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-xl font-bold">Food plan</h2>
-            <Button variant="quiet" size="sm" onClick={() => setAdding(true)} disabled={!user.verified}><Plus size={15} aria-hidden />New menu item</Button>
+        <Board title={t('The event')} description={t('Kind, time, place and guests')} icon={PartyPopper}>
+          <div className="grid gap-4 sm:grid-cols-2">
+          <Field label={t('Kind of event')} error={errors.eventType}><Select {...bind('eventType')} placeholder={t('Choose one')} options={Object.entries(EVENT_TYPE_LABEL).map(([k, v]) => [k, t(v)])} /></Field>
+          <Field label={t('Event name')} error={errors.name}><Input {...bind('name')} placeholder={t('e.g. Walima reception')} maxLength={120} /></Field>
+          <Field label={t('Date and time')} hint={t('Pakistan time')} error={errors.date}><Input type="datetime-local" {...bind('date')} /></Field>
+          <Field label={t('Venue')} error={errors.venue}><Input {...bind('venue')} maxLength={200} /></Field>
+          <Field label={t('Expected guests')} error={errors.expectedGuests}><Input type="number" min={1} max={MAX_SERVINGS} step={1} inputMode="numeric" {...bind('expectedGuests')} /></Field>
+          <Field label={t('Servings per guest')} error={errors.servingsPerGuest}><Input type="number" min={0.1} max={10} step="0.1" {...bind('servingsPerGuest')} /></Field>
           </div>
+        </Board>
+        <Board title={t('Food plan')} description={t('The dishes and how many servings of each')} icon={UtensilsCrossed} tone="clay"
+          action={<Button variant="quiet" size="sm" onClick={() => setAdding(true)} disabled={!user.verified}><Plus size={15} aria-hidden />{t('New menu item')}</Button>}>
           <div className="grid gap-3">
             {f.plans.map((p, i) => (
-              <div key={i} className="grid grid-cols-[1fr_6.5rem_auto] items-center gap-2">
-                <Select aria-label={`Dish ${i + 1}`} value={p.foodItemId} onChange={(e) => setPlan(i, { foodItemId: e.target.value })} placeholder="Choose a dish" options={(items.data ?? []).map((m) => [String(m.id), m.name])} />
-                <Input aria-label={`Servings of dish ${i + 1}`} type="number" min={1} placeholder="Servings" value={p.plannedServings} onChange={(e) => setPlan(i, { plannedServings: e.target.value })} />
-                <button type="button" className="btn btn-quiet !px-3" onClick={() => setF((v) => ({ ...v, plans: v.plans.filter((_, j) => j !== i) }))} aria-label={`Remove dish ${i + 1}`}><Trash2 size={16} aria-hidden /></button>
+              <div key={i} className="pop-in grid grid-cols-[minmax(0,1fr)_6.5rem_auto] items-center gap-2">
+                <Select aria-label={t('Dish {n}', { n: i + 1 })} value={p.foodItemId} onChange={(e) => setPlan(i, { foodItemId: e.target.value })} placeholder={t('Choose a dish')} options={(items.data ?? []).map((m) => [String(m.id), m.name])} />
+                <Input aria-label={t('Servings of dish {n}', { n: i + 1 })} type="number" min={1} max={MAX_SERVINGS} step={1} inputMode="numeric" placeholder={t('Servings')} value={p.plannedServings} onChange={(e) => setPlan(i, { plannedServings: e.target.value })} />
+                <button type="button" className="btn btn-quiet !px-3" onClick={() => setF((v) => ({ ...v, plans: v.plans.filter((_, j) => j !== i) }))} aria-label={t('Remove dish {n}', { n: i + 1 })}><Trash2 size={16} aria-hidden /></button>
               </div>
             ))}
           </div>
-          <Button variant="quiet" size="sm" className="mt-3" onClick={() => setF((v) => ({ ...v, plans: [...v.plans, { foodItemId: '', plannedServings: '' }] }))}>Add a dish to the plan</Button>
+          <Button variant="quiet" size="sm" className={f.plans.length ? 'mt-3' : undefined} disabled={f.plans.length >= MAX_DISHES} onClick={() => setF((v) => ({ ...v, plans: [...v.plans, { foodItemId: '', plannedServings: '' }] }))}><Plus size={15} aria-hidden />{t('Add a dish to the plan')}</Button>
+          {f.plans.length >= MAX_DISHES && <p className="text-ink-soft mt-1 text-sm">{t('A food plan has at most {n} dishes', { n: MAX_DISHES })}.</p>}
           {errors.plans && <p className="mt-2 text-sm font-medium text-danger" role="alert">{errors.plans}</p>}
-          {f.eventType && <SuggestedMenu eventType={f.eventType} guests={Number(f.expectedGuests) || 100} editing={editing} useIt={f.useSuggestedMenu && f.plans.length === 0} onUse={(v) => setF((x) => ({ ...x, useSuggestedMenu: v }))} eventId={id} onApplied={(saved) => navigate(`/caterer/events/${saved.id}`)} />}
-          {needed > 0 && <Notice tone={planned > needed ? 'warn' : 'sand'} className="mt-4">About {needed} servings needed; {planned} planned.{planned > needed && ` About ${planned - needed} may be left over.`} This is for information only.</Notice>}
-        </Panel>
-        <Button type="submit" size="lg" className="justify-self-start" loading={!!pending} disabled={!user.verified}>{editing ? 'Save event' : 'Create event'}</Button>
+          {f.eventType && <SuggestedMenu eventType={f.eventType} guests={Number(f.expectedGuests) || 100} editing={editing} dirty={dirty} useIt={f.useSuggestedMenu && f.plans.length === 0} onUse={(v) => setF((x) => ({ ...x, useSuggestedMenu: v }))} eventId={id} onApplied={(saved) => navigate(`/caterer/events/${saved.id}`)} />}
+          {needed > 0 && <Notice tone={planned > needed ? 'warn' : 'sand'} className="mt-4">{t('About {needed} servings needed; {planned} planned.', { needed, planned })}{planned > needed && ` ${t('About {n} may be left over.', { n: planned - needed })}`} {t('This is for information only.')}</Notice>}
+        </Board>
+        <FormFooter actions={<Button type="submit" size="lg" loading={!!pending} disabled={!user.verified}>{editing ? t('Save event') : t('Create event')}</Button>}>
+          <p className="text-ink-soft text-[0.85rem]">{editing ? t('Changes are saved to this event.') : t('You can edit the event and its food plan later.')}</p>
+        </FormFooter>
       </form>
       {adding && <NewMenuItem onClose={() => setAdding(false)} onDone={items.reload} />}
     </div>
@@ -225,18 +350,25 @@ export function EventForm() {
 }
 
 /** The traditional menu for the event type, sized for the guests (servings follow the guest count). */
-function SuggestedMenu({ eventType, guests, editing, useIt, onUse, eventId, onApplied }) {
+function SuggestedMenu({ eventType, guests, editing, dirty, useIt, onUse, eventId, onApplied }) {
+  const t = useT();
   const types = useApi(() => eventApi.types(guests), [guests]);
   const [run, pending] = useAction();
-  const menu = types.data?.find((t) => t.type === eventType)?.suggestedMenu ?? [];
+  const menu = types.data?.find((x) => x.type === eventType)?.suggestedMenu ?? [];
   if (!menu.length) return null;
   return (
-    <div className="bg-sand mt-4 rounded-lg p-4">
-      <p className="font-semibold">Suggested menu for a {EVENT_TYPE_LABEL[eventType]} of {guests} guests</p>
-      <ul className="mt-2 grid gap-1 text-sm sm:grid-cols-2">{menu.map((d) => <li key={d.name}>{d.name} <span className="text-ink-soft">({d.category}): {d.plannedServings} servings</span></li>)}</ul>
+    <div className="bg-green-soft/50 border-line mt-4 rounded-[var(--radius-lg)] border p-4">
+      <p className="flex items-center gap-2 font-semibold"><UtensilsCrossed size={16} className="text-green shrink-0" aria-hidden />{t('Suggested menu for a {type} of {n} guests', { type: t(EVENT_TYPE_LABEL[eventType] ?? eventType), n: guests })}</p>
+      <ul className="mt-2 grid gap-1 text-sm sm:grid-cols-2">{menu.map((d) => <li key={d.name}>{d.name} <span className="text-ink-soft">({d.category}): {t('{n} servings', { n: d.plannedServings })}</span></li>)}</ul>
       {editing
-        ? <Button size="sm" className="mt-3" loading={!!pending} onClick={() => run(() => eventApi.suggestedMenu(eventId, eventType), { success: 'Food plan replaced with the suggested menu.', onDone: onApplied })}>Use this menu (replaces the plan)</Button>
-        : <Checkbox className="mt-3" label="Start with this menu (you can edit it after creating the event)" checked={useIt} onChange={(e) => onUse(e.target.checked)} />}
+        // Applying the menu saves on the server and reloads, which would drop unsaved edits
+        ? (
+          <>
+            <Button size="sm" className="mt-3" loading={!!pending} disabled={dirty} onClick={() => run(() => eventApi.suggestedMenu(eventId, eventType), { success: t('Food plan replaced with the suggested menu.'), onDone: onApplied })}>{t('Use this menu (replaces the plan)')}</Button>
+            {dirty && <p className="text-ink-soft mt-1 text-sm">{t('Save your changes first, then you can use this menu.')}</p>}
+          </>
+        )
+        : <Checkbox className="mt-3" label={t('Start with this menu (you can edit it after creating the event)')} checked={useIt} onChange={(e) => onUse(e.target.checked)} />}
     </div>
   );
 }
@@ -244,6 +376,7 @@ function SuggestedMenu({ eventType, guests, editing, useIt, onUse, eventId, onAp
 // ---------------------------------------------------------------- detail and leftovers
 
 function Leftovers({ event, onDone }) {
+  const t = useT();
   const categories = useCategories('EVENT');
   const [rows, setRows] = useState(() => event.foodPlans.slice(0, 1).map((p) => ({ categoryId: String(p.foodItem.categoryId), description: p.foodItem.name, quantity: '' })));
   const [safe, setSafe] = useState(false);
@@ -254,110 +387,129 @@ function Leftovers({ event, onDone }) {
   const total = rows.reduce((s, r) => s + Number(r.quantity || 0), 0);
   const setRow = (i, patch) => setRows((list) => list.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   const send = (list) => run(() => eventApi.leftovers(event.id, leftoversBody(list, safe)), {
-    success: (r) => (r.listingsCreated ? `${r.listingsCreated} listing(s) created. Matching has started.` : 'Confirmed: no leftovers.'),
+    success: (r) => (r.listingsCreated ? t('{n} listing(s) created. Matching has started.', { n: r.listingsCreated }) : t('Confirmed: no leftovers.')),
     onDone,
     onError: (err) => { setProblem(err); return true; },
   });
 
+  const timeProblem = (r) => {
+    const safeAt = r.safeUntil ? new Date(fromLocalInput(r.safeUntil)).getTime() : null;
+    const collectAt = r.collectionDeadline ? new Date(fromLocalInput(r.collectionDeadline)).getTime() : null;
+    if (safeAt !== null && safeAt <= Date.now()) return t('"Safe until" must be in the future');
+    if (collectAt !== null && collectAt <= Date.now()) return t('"Collect by" must be in the future');
+    if (safeAt !== null && collectAt !== null && collectAt >= safeAt) return t('"Collect by" must be before "Safe until"');
+    return null;
+  };
+
   const submit = (e) => {
     e.preventDefault();
     let message = null;
-    if (rows.length === 0) message = 'Add at least one leftover dish, or choose "There were no leftovers"';
-    else if (rows.some((r) => !r.categoryId || r.description.trim().length < 3 || !(Number(r.quantity) >= 1))) message = 'Give every line a category, a description and at least 1 serving';
-    else if (planned > 0 && total > planned) message = `Leftovers (${total} servings) cannot be more than the ${planned} servings planned`;
-    else if (!safe) message = 'You must confirm the food is safe to eat';
+    const badTimes = rows.findIndex((r) => timeProblem(r));
+    if (rows.length === 0) message = t('Add at least one leftover dish, or choose "There were no leftovers"');
+    else if (rows.length > MAX_LEFTOVER_LINES) message = t('List at most {n} leftover dishes', { n: MAX_LEFTOVER_LINES });
+    else if (rows.some((r) => !r.categoryId || r.description.trim().length < 3)) message = t('Give every line a category and a description');
+    else if (rows.some((r) => !isWhole(r.quantity, 1, MAX_SERVINGS))) message = t('Enter a whole number of servings (1 to {max}) on every line', { max: num(MAX_SERVINGS) });
+    else if (badTimes >= 0) message = `${t('Leftover {n}', { n: badTimes + 1 })}: ${timeProblem(rows[badTimes])}`;
+    else if (planned > 0 && total > planned) message = t('Leftovers ({total} servings) cannot be more than the {planned} servings planned', { total, planned });
+    else if (!safe) message = t('You must confirm the food is safe to eat');
     setProblem(message && { message });
     if (!message) send(rows);
   };
 
   return (
-    <Panel>
-      <h2 className="text-xl font-bold">What was left?</h2>
-      <p className="mb-4 text-ink-soft">Each line becomes a listing for NGOs. By default it counts as prepared at the event time, safe for its category's hours, with collection closing early enough for a rider to reach the nearest NGO in time.</p>
+    <Board title={t('What was left?')} icon={ClipboardCheck} tone="clay">
+      <p className="text-ink-soft mb-4 text-[0.9rem]">{t("Each line becomes a listing for NGOs. By default it counts as prepared at the event time, safe for its category's hours, with collection closing early enough for a rider to reach the nearest NGO in time.")}</p>
       <form onSubmit={submit} noValidate className="grid gap-4">
         <FormError error={problem} />
         {rows.map((r, i) => (
-          <fieldset key={i} className="grid gap-3 rounded-md bg-sand/60 p-4 sm:grid-cols-[1fr_1.4fr_6.5rem]">
-            <legend className="sr-only">Leftover {i + 1}</legend>
-            <Field label="Category"><Select value={r.categoryId} onChange={(e) => setRow(i, { categoryId: e.target.value })} placeholder="Choose" options={(categories.data ?? []).map((c) => [String(c.id), c.name])} /></Field>
-            <Field label="Description"><Input value={r.description} onChange={(e) => setRow(i, { description: e.target.value })} maxLength={500} /></Field>
-            <Field label="Servings"><Input type="number" min={1} inputMode="numeric" value={r.quantity} onChange={(e) => setRow(i, { quantity: e.target.value })} /></Field>
+          <fieldset key={i} className="pop-in border-line bg-sand grid gap-3 rounded-[var(--radius-lg)] border p-4 sm:grid-cols-[1fr_1.4fr_6.5rem]">
+            <legend className="sr-only">{t('Leftover {n}', { n: i + 1 })}</legend>
+            <p className="flex items-center gap-2 text-[0.8rem] font-semibold sm:col-span-3" aria-hidden><span className="bg-clay-soft text-clay-ink grid size-6 place-items-center rounded-full text-[0.75rem] font-bold">{i + 1}</span>{t('Leftover {n}', { n: i + 1 })}</p>
+            <Field label={t('Category')}><Select value={r.categoryId} onChange={(e) => setRow(i, { categoryId: e.target.value })} placeholder={t('Choose')} options={(categories.data ?? []).map((c) => [String(c.id), c.name])} /></Field>
+            <Field label={t('Description')}><Input value={r.description} onChange={(e) => setRow(i, { description: e.target.value })} maxLength={500} /></Field>
+            <Field label={t('Servings')}><Input type="number" min={1} max={MAX_SERVINGS} step={1} inputMode="numeric" value={r.quantity} onChange={(e) => setRow(i, { quantity: e.target.value })} /></Field>
             <details className="sm:col-span-3">
-              <summary className="cursor-pointer text-sm font-semibold text-green">Times and notes (optional)</summary>
+              <summary className="cursor-pointer text-sm font-semibold text-green">{t('Times and notes (optional)')}</summary>
               <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                <Field label="Safe until" optional><Input type="datetime-local" value={r.safeUntil ?? ''} onChange={(e) => setRow(i, { safeUntil: e.target.value })} /></Field>
-                <Field label="Collect by" optional><Input type="datetime-local" value={r.collectionDeadline ?? ''} onChange={(e) => setRow(i, { collectionDeadline: e.target.value })} /></Field>
-                <Field label="Handling notes" optional><Input value={r.handlingNotes ?? ''} onChange={(e) => setRow(i, { handlingNotes: e.target.value })} /></Field>
-                <Field label="Dietary information" optional><Input value={r.dietaryInfo ?? ''} onChange={(e) => setRow(i, { dietaryInfo: e.target.value })} /></Field>
+                <Field label={t('Safe until')} optional><Input type="datetime-local" value={r.safeUntil ?? ''} onChange={(e) => setRow(i, { safeUntil: e.target.value })} /></Field>
+                <Field label={t('Collect by')} optional><Input type="datetime-local" value={r.collectionDeadline ?? ''} onChange={(e) => setRow(i, { collectionDeadline: e.target.value })} /></Field>
+                <Field label={t('Handling notes')} optional><Input value={r.handlingNotes ?? ''} onChange={(e) => setRow(i, { handlingNotes: e.target.value })} maxLength={500} /></Field>
+                <Field label={t('Dietary information')} optional><Input value={r.dietaryInfo ?? ''} onChange={(e) => setRow(i, { dietaryInfo: e.target.value })} maxLength={200} /></Field>
               </div>
             </details>
-            <button type="button" className="link cursor-pointer justify-self-start text-sm sm:col-span-3" onClick={() => setRows((list) => list.filter((_, j) => j !== i))}>Remove this line</button>
+            <button type="button" className="link cursor-pointer justify-self-start text-sm sm:col-span-3" onClick={() => setRows((list) => list.filter((_, j) => j !== i))}>{t('Remove this line')}</button>
           </fieldset>
         ))}
-        <Button variant="quiet" className="justify-self-start" onClick={() => setRows((list) => [...list, { categoryId: '', description: '', quantity: '' }])}><Plus size={16} aria-hidden />Add a leftover dish</Button>
-        {rows.length > 0 && <Checkbox label="I confirm this food is safe to eat and has been stored properly" checked={safe} onChange={(e) => setSafe(e.target.checked)} />}
-        <div className="flex flex-wrap gap-2">
-          <Button type="submit" loading={!!pending}>Confirm and list {total || ''} servings</Button>
-          <Button variant="quiet" onClick={() => setConfirmNone(true)}>There were no leftovers</Button>
+        <Button variant="quiet" className="justify-self-start" disabled={rows.length >= MAX_LEFTOVER_LINES} onClick={() => setRows((list) => [...list, { categoryId: '', description: '', quantity: '' }])}><Plus size={16} aria-hidden />{t('Add a leftover dish')}</Button>
+        {rows.length > 0 && <Checkbox label={t('I confirm this food is safe to eat and has been stored properly')} checked={safe} onChange={(e) => setSafe(e.target.checked)} />}
+        <div className="border-line flex flex-wrap gap-2 border-t pt-4">
+          <Button type="submit" loading={!!pending}>{total ? t('Confirm and list {n} servings', { n: total }) : t('Confirm and list servings')}</Button>
+          <Button variant="quiet" onClick={() => setConfirmNone(true)}>{t('There were no leftovers')}</Button>
         </div>
       </form>
-      <ConfirmDialog open={confirmNone} onClose={() => setConfirmNone(false)} title="Confirm there were no leftovers?" confirmLabel="Confirm no leftovers" onConfirm={() => send([])}>
-        This closes the event. You will not be able to add leftovers later.
+      <ConfirmDialog open={confirmNone} onClose={() => setConfirmNone(false)} title={t('Confirm there were no leftovers?')} confirmLabel={t('Confirm no leftovers')} pending={!!pending} onConfirm={() => send([])}>
+        {t('This closes the event. You will not be able to add leftovers later.')}
       </ConfirmDialog>
-    </Panel>
+    </Board>
   );
 }
 
 export function EventDetail() {
   const { id } = useParams();
-  useTitle('Event');
+  const t = useT();
+  useTitle(t('Event'));
   const { user } = useAuth();
   const now = useNow(60_000);
   const query = useApi(() => eventApi.get(id), [id]);
   const [run, pending] = useAction();
   return (
-    <Async query={query} loadingLabel="Loading event">
+    <Async query={query} loadingLabel={t('Loading event')}>
       {(e) => (
         <>
-          <PageHeader back={['/caterer/events', 'All events']} title={e.name} description={`${dateTime(e.date)} · ${e.venue}`}
+          <PageHeader back={['/caterer/events', t('All events')]} icon={PartyPopper} title={e.name} description={`${dateTime(e.date)} · ${e.venue}`}
             actions={user.verified && e.status === 'PLANNED' && (
               <>
-                <ButtonLink to={`/caterer/events/${e.id}/edit`} variant="quiet">Edit</ButtonLink>
-                {started(e, now) && <Button loading={!!pending} onClick={() => run(() => eventApi.complete(e.id), { success: 'Event marked as held.', onDone: query.reload })}>Mark as held</Button>}
+                <ButtonLink to={`/caterer/events/${e.id}/edit`} variant="quiet">{t('Edit')}</ButtonLink>
+                {started(e, now) && <Button loading={!!pending} onClick={() => run(() => eventApi.complete(e.id), { success: t('Event marked as held.'), onDone: query.reload })}>{t('Mark as held')}</Button>}
               </>
             )} />
+          <div className="-mt-3 mb-5 flex flex-wrap items-center gap-2">
+            <Status value={e.status} />
+            {typeLabel(e, t) && <Tag tone="info" icon={false}>{typeLabel(e, t)}</Tag>}
+            <Tag tone="neutral" icon={Clock3}>{countdown(e.date, now, t)}</Tag>
+          </div>
           <VerificationNotice />
-          <div className="mb-4"><Status value={e.status} /></div>
-          <Figures className="mb-5" items={[
-            { label: 'Expected guests', value: num(e.expectedGuests), note: `${e.servingsPerGuest} serving(s) each`, icon: CalendarDays },
-            { label: 'Servings needed', value: num(e.estimate.neededServings), note: 'estimate', icon: UtensilsCrossed },
-            { label: 'Servings planned', value: num(e.estimate.plannedServings), icon: ClipboardCheck },
-            { label: 'Planned above need', value: num(e.estimate.overPlanned), tone: e.estimate.overPlanned ? 'warn' : undefined, icon: Soup },
+          <Figures className="mb-6" items={[
+            { label: t('Expected guests'), value: num(e.expectedGuests), note: t('{n} serving(s) each', { n: e.servingsPerGuest }), icon: UsersRound },
+            { label: t('Servings needed'), value: num(e.estimate.neededServings), note: t('estimate'), icon: UtensilsCrossed },
+            { label: t('Servings planned'), value: num(e.estimate.plannedServings), icon: ClipboardCheck },
+            { label: t('Planned above need'), value: num(e.estimate.overPlanned), tone: e.estimate.overPlanned ? 'warn' : undefined, icon: Soup },
           ]} />
           <Columns aside={(
-            <Board title="Food plan" icon={UtensilsCrossed} pad={false}>
+            <Board title={t('Food plan')} description={t('{n} servings planned', { n: num(e.estimate.plannedServings) })} icon={UtensilsCrossed} tone="clay" pad={false}>
               {e.foodPlans.length ? (
                 <ul className="divide-line divide-y">
-                  {e.foodPlans.map((p) => <li key={p.foodItem.id} className="flex justify-between gap-3 px-4 py-3 text-sm sm:px-5"><span className="font-semibold">{p.foodItem.name}</span><span className="text-ink-soft whitespace-nowrap">{p.plannedServings} servings</span></li>)}
+                  {e.foodPlans.map((p) => <li key={p.foodItem.id} className="flex justify-between gap-3 px-4 py-3 text-sm sm:px-5"><span className="font-semibold">{p.foodItem.name}</span><span className="text-ink-soft whitespace-nowrap">{t('{n} servings', { n: p.plannedServings })}</span></li>)}
                 </ul>
-              ) : <BoardEmpty title="No dishes planned" />}
+              ) : <BoardEmpty title={t('No dishes planned')} />}
             </Board>
           )}>
             {e.estimate.warning && <Notice tone="warn">{e.estimate.warning}</Notice>}
             <div id="leftovers" className="grid gap-5">
               {e.status !== 'CONFIRMED' && started(e, now) && user.verified && <Leftovers event={e} onDone={query.reload} />}
-              {e.status !== 'CONFIRMED' && !started(e, now) && <Notice tone="sand">You can confirm leftovers once the event has started.</Notice>}
+              {e.status !== 'CONFIRMED' && !started(e, now) && <Notice tone="sand">{t('You can confirm leftovers once the event has started.')}</Notice>}
             </div>
             {e.status === 'CONFIRMED' && (
-              <Section title="Leftovers donated" className="!mb-0">
-                <DataTable rows={e.listings} empty={<EmptyState compact title="No leftovers were reported for this event" />} columns={[
-                  { header: 'Food', cell: (l) => <Link className="link" to={`/caterer/listings/${l.id}`}>{l.description}</Link> },
-                  { header: 'Category', cell: (l) => l.category.name },
-                  { header: 'Servings', align: 'right', cell: (l) => l.confirmedQuantity },
-                  { header: 'Safe until', cell: (l) => dateTime(l.safeUntil) },
-                  { header: 'Status', cell: (l) => <Status value={l.status} /> },
+              <section>
+                <SectionTitle icon={HandHeart} title={t('Leftovers donated')} />
+                <DataTable rows={e.listings} empty={<EmptyState compact title={t('No leftovers were reported for this event')} />} columns={[
+                  { header: t('Food'), cell: (l) => <Link className="link" to={`/caterer/listings/${l.id}`}>{l.description}</Link> },
+                  { header: t('Category'), cell: (l) => l.category.name },
+                  { header: t('Servings'), align: 'right', cell: (l) => l.confirmedQuantity },
+                  { header: t('Safe until'), cell: (l) => dateTime(l.safeUntil) },
+                  { header: t('Status'), cell: (l) => <Status value={l.status} /> },
                 ]} />
-              </Section>
+              </section>
             )}
           </Columns>
         </>

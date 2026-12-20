@@ -86,8 +86,18 @@ Fewer servings than expected, or a count different from the other side's, needs 
 | Method | Path | Who | Notes |
 |---|---|---|---|
 | GET | `/food/exceptions?from=&to=` | restaurant, ADMIN | own, platform-wide and built-in special days |
-| POST | `/food/exceptions` | restaurant (own), ADMIN (`allRestaurants: true`) | `{ date, kind: SPECIAL_DAY \| GOOD_WEATHER \| BAD_WEATHER \| LOCAL_EVENT \| OTHER, label, upliftPercent? }` |
+| POST | `/food/exceptions` | restaurant (own), ADMIN (`allRestaurants: true`) | `{ date, kind: SPECIAL_DAY \| GOOD_WEATHER \| BAD_WEATHER \| LOCAL_EVENT \| RAMADAN \| OTHER, label, upliftPercent? }` |
 | DELETE | `/food/exceptions/:id` | owner, ADMIN | |
+
+#### When the number of customers changes (2026-12-20, migration `20261220120000_prevention_edge_cases`)
+- **Growth or decline:** the last 14 days against the 14 before (same weekdays) give `factors.trendFactor` (used from ±6%, limited to 0.7..1.5), because the 4-week average lags about 2 weeks.
+- **Sold out:** `PATCH /food/records/actuals` takes `missedDemand` (customers turned away; only with `soldOut: true`, else 400). Demand = sold + missed; without a count, sold + 15%. Items add `stockouts: { count, of, recordedMissed }`; when a dish keeps selling out without a count, the waste warning is lowered to LOW.
+- **Unusual days:** a day far from its weekday neighbours (over 1.6x or under 0.5x) while the days around it look normal is left out and listed in `unusualDays: [{ date, sold, typical }]`, so the restaurant can record it as an exception day.
+- **Plan too low:** records and the plan answer add `shortageWarning` (`LOW` from 10% below the forecast, `HIGH` from 25%).
+- **More customers on the day:** `POST /food/records/extra { foodItemId, date (today or yesterday), servings, reasonCode, note? }` (reasons at `/public/reasons`, `extraBatch`). The plan stays locked; records add `extraServings` and `plannedWithExtra`.
+- **Bookings:** `GET /food/bookings?from=&to=`, `POST /food/bookings { date (today..+60 days), guests, label, items?: [{ foodItemId, servings }] }`, `DELETE /food/bookings/:id` (not past ones). Booked servings are added on top (items add `walkIn` and `booked`; the day lists `bookings`) and are taken out of the history afterwards. Without dishes, the guests are spread over the menu by usual sales.
+- **New dishes:** without enough history the forecast is an estimate (`estimated: true`, `factors.method` `SHORT_HISTORY` or `NEW_ITEM` = 60% of similar dishes). A plan made on an estimate (`forecastEstimated`) earns no prevention credit (also in `/impact`).
+- **Ramadan** is built in (2025 to 2027) as its own kind, so its effect is learned after a few days. All special-day increases together are limited to +100% / -70% (`factors.upliftLimited`).
 
 ### Other
 - Login: optional `portal` (`RESTAURANT`, `MARQUEE_CATERER`, `NGO`, `VOLUNTEER`, `ADMIN`) for separate login pages; the wrong page gives `403` naming the right one.
@@ -104,6 +114,23 @@ Fewer servings than expected, or a count different from the other side's, needs 
 - Photos are made smaller in the browser before upload (longest side 1600 px, JPEG).
 - `GET /tasks/:id/route` (involved people, same rule as exact addresses): `{ available, stops, approach }`. `stops` is the road from the pickup to the NGO, `approach` the road from the rider's live position to the next stop (`to: PICKUP | DROPOFF`, `rider: { latitude, longitude, at }`) while the task is claimed or picked up and the position is under 30 minutes old. Each has `km`, `minutes`, `line: [[lat, lng], ...]` and `source` (`ROAD` from OpenStreetMap routing, cached; `STRAIGHT` without the service, minutes from `AVERAGE_SPEED_KMH`). The website polls it every 15 s on an active task; the rider's phone sends its position every 15 s while on duty.
 - Address lookup moves a pin only when the full address is found within 4 km of its area (otherwise the current point stays).
+
+
+### Validation update (2026-12-20, migration `20261220150000_full_cnic_encrypted`)
+- **Full CNIC:** stored encrypted (AES-256-GCM; key from `CNIC_SECRET` or the shared `OTP_SECRET`). Shown in full only to the admin (`/admin/verifications`, `/admin/volunteers/:id`: `cnic`, `cnicFull`; organisations: `ownerCnic`) and to the rider's NGOs (`rider.cnic`). Older accounts show "ends in 1234" until the person re-enters it: riders via `PATCH /auth/me { volunteer: { cnic } }` (same person only), owners via `organisation.ownerCnic`. Never in any other answer.
+- **Rider approval by the admin happens once** and needs everything: CNIC, driving licence number, emergency contact, CNIC picture, face photo, licence picture and vehicle papers (otherwise `400 DOCUMENTS_MISSING` with `missing[]`).
+- **Sign-up:** riders need a Pakistani mobile number and a driving licence number (5 to 20 letters/digits/-//, at least 4 digits); the emergency contact is another person with a mobile number. Names use letters; organisation names need letters; phones are Pakistani mobile or landline; vehicle plates like LEB-1234 (one plate, one vehicle); a motorbike carries at most 80 servings; the same business name in the same area cannot register twice.
+- **Dates and filters:** real calendar dates only (2026-02-31 is a 400); date ranges at most 90/366 days and in order; unknown status filters are a 400. Requests need at least 30 minutes' lead time and at most 14 days. Events are dated from 12 hours ago to a year ahead; map points must be in Islamabad / Rawalpindi.
+- **Other rules:** a pickup of 0 servings is refused (give the task back instead); a delivery of 0 earns no fare; files must really be JPG/PNG/WebP/PDF (checked by content), at most 10 per kind; reports are filed once per type and must fit the offer's state; settings are whole numbers within a range; a blocked business cannot be approved; a donor's new business name is checked again by the admin; an NGO cannot lower its daily capacity below what it already requested.
+
+
+### Food Rescue Partners (2026-12-20, migration `20261220180000_partner_listing`)
+- `GET /public/partners?city=&type=` (no login): donating restaurants and marquees that chose to be listed. `{ partners: [{ id, name, type, area, city, servingsDonated, servingsLast30Days, deliveries, ngosHelped, partnerSince, badge: GOLD | SILVER | BRONZE | null }], topThisMonth: [up to 3], totals: { donors, listed, servingsDonated }, badges: { GOLD: 1000, SILVER: 250, BRONZE: 50 } }`. Only delivered servings count; never addresses, phones, licences or leftovers. Businesses that donate but are not listed still count in `totals`.
+- Opt-in: `PATCH /auth/me { organisation: { partnerListed: true } }` (restaurants and marquees only; an NGO gets 400 and keeps using `showInDirectory` for the NGO directory).
+
+- `GET /public/activity?limit=` (no login, 1..30, default 15): the latest delivered rescues for the live ticker: `{ activity: [{ servings, food, from, fromArea, fromType, to, toArea, at }] }`. `from` is the business name only if it is a listed partner, `to` the NGO name only if it is in the NGO directory; otherwise they are null and only the areas show.
+
+- **Listing time rules (2026-12-20, option A):** `Collect by` must be at least **2 hours after** the prepared time (time to collect) and at least **3 hours before** `Safe until` (time to serve, even if the rider is delayed); food that cannot fit is refused (`400 TOO_SHORT_TO_DONATE`, `COLLECT_WINDOW`, `SERVE_WINDOW` with `earliestCollectBy` / `latestCollectBy`). Food safe for under 5 hours (salads, raita, starters: 4 h) scales to 1 hour to collect and 2 hours to serve. Event leftovers get default times that follow the same rule. The travel-time gap still applies when it is longer.
 
 ---
 

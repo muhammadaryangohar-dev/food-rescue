@@ -44,6 +44,20 @@ export function listingView(listing, qty, exact) {
 // ---------------------------------------------------------------- rules
 
 /** Date rules shared by create and edit. */
+// Time rules decided 2026-12-20 (option A): NGOs and riders get at least 2 hours to collect
+// (Collect by >= prepared + 2 h), and at least 3 hours stay to serve the food after collection
+// (Safe until >= Collect by + 3 h), so a rider stuck in traffic still delivers safe food.
+// Short-life food (safe for less than 5 hours, e.g. salads and raita: 4 h) cannot fit 2 + 3, so
+// for it the rule scales: a quarter of its safe time to collect, half of it to serve.
+export const MIN_COLLECT_WINDOW_MS = 2 * HOUR;
+export const MIN_SERVE_AFTER_COLLECT_MS = 3 * HOUR;
+export function timeWindows(category) {
+  const life = category.defaultSafeHours * HOUR;
+  if (life >= MIN_COLLECT_WINDOW_MS + MIN_SERVE_AFTER_COLLECT_MS) return { collectMs: MIN_COLLECT_WINDOW_MS, serveMs: MIN_SERVE_AFTER_COLLECT_MS };
+  return { collectMs: life / 4, serveMs: life / 2 };
+}
+const hoursText = (ms) => { const h = ms / HOUR; return `${Number.isInteger(h) ? h : h.toFixed(1)} hour${h === 1 ? '' : 's'}`; };
+
 function checkDates({ preparedAt, safeUntil, collectionDeadline }, category, now = new Date()) {
   if (preparedAt > new Date(now.getTime() + 5 * 60_000)) throw badRequest('Prepared time cannot be in the future');
   if (safeUntil <= now) throw badRequest('Safe-until time must be in the future');
@@ -53,6 +67,18 @@ function checkDates({ preparedAt, safeUntil, collectionDeadline }, category, now
   const maxSafe = new Date(preparedAt.getTime() + category.defaultSafeHours * HOUR);
   if (safeUntil > maxSafe) {
     throw badRequest(`${category.name} is only safe for ${category.defaultSafeHours} hours after preparation (until ${maxSafe.toISOString()})`);
+  }
+  const { collectMs, serveMs } = timeWindows(category);
+  const earliestCollectBy = new Date(preparedAt.getTime() + collectMs);
+  const latestCollectBy = new Date(safeUntil.getTime() - serveMs);
+  if (latestCollectBy < earliestCollectBy) {
+    throw badRequest(`This food is no longer safe long enough to donate: it needs ${hoursText(collectMs)} to be collected and ${hoursText(serveMs)} more to be served.`, { code: 'TOO_SHORT_TO_DONATE' });
+  }
+  if (collectionDeadline < earliestCollectBy) {
+    throw badRequest(`Give NGOs and riders at least ${hoursText(collectMs)} to collect: set Collect by to ${pkTimeLabel(earliestCollectBy)} or later.`, { code: 'COLLECT_WINDOW', earliestCollectBy });
+  }
+  if (collectionDeadline > latestCollectBy) {
+    throw badRequest(`The food must stay safe for at least ${hoursText(serveMs)} after collection, even if the rider is delayed: set Collect by to ${pkTimeLabel(latestCollectBy)} or earlier.`, { code: 'SERVE_WINDOW', latestCollectBy });
   }
 }
 
@@ -170,6 +196,8 @@ export async function createListing(user, data) {
     if (data.eventId) {
       const event = await tx.event.findUnique({ where: { id: data.eventId } });
       if (!event || event.organisationId !== user.organisationId) throw forbidden('That event is not yours');
+      // Leftovers exist only once the event has started (the event page enforces the same)
+      if (event.date > new Date()) throw conflict('Leftovers can be listed only after the event has started');
       source = { sourceType: 'EVENT', organisationId: user.organisationId, eventId: event.id };
       defaults = user.organisation;
     } else {
@@ -283,9 +311,16 @@ export async function updateListing(user, id, data) {
       }
       const category = await tx.foodCategory.findUnique({ where: { id: data.categoryId ?? listing.categoryId } });
       if (!category) throw badRequest('Unknown food category');
+      // The same category lists as on create (restaurant vs event food)
+      const wanted = listing.sourceType === 'EVENT' ? 'EVENT' : 'RESTAURANT';
+      if (data.categoryId !== undefined && category.scope !== 'ALL' && category.scope !== wanted) {
+        throw badRequest(wanted === 'EVENT' ? `${category.name} is a restaurant category. Choose one of the event food categories.` : `${category.name} is an event (marquee) category. Choose one of the restaurant categories.`);
+      }
+      // A new area without a map point: use that area's centre, never the old point
+      if (data.area !== undefined && data.latitude == null) Object.assign(data, withAreaFallback({ area: data.area, latitude: null, longitude: null }));
       const merged = { preparedAt: data.preparedAt ?? listing.preparedAt, safeUntil: data.safeUntil ?? listing.safeUntil, collectionDeadline: data.collectionDeadline ?? listing.collectionDeadline };
       checkDates(merged, category);
-      if (data.safeUntil !== undefined || data.collectionDeadline !== undefined) {
+      if (data.safeUntil !== undefined || data.collectionDeadline !== undefined || data.area !== undefined || data.latitude !== undefined) {
         await checkCollectionGap(tx, { ...merged, latitude: data.latitude ?? listing.latitude, longitude: data.longitude ?? listing.longitude });
       }
     }

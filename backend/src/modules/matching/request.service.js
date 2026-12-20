@@ -10,10 +10,22 @@ import { sweepLocked } from '../allocations/sweep.service.js';
 import { triggerMatching } from './matching.trigger.js';
 import { pkDayRange, pkDateLabel } from '../../lib/time.js';
 
-const REQUEST_INCLUDE = { category: true, ngo: { select: { id: true, name: true, area: true, dailyCapacity: true, serviceRadiusKm: true } } };
+// The NGO's map point too: requests are seen only by their own NGO and admins (live map)
+const REQUEST_INCLUDE = { category: true, ngo: { select: { id: true, name: true, area: true, dailyCapacity: true, serviceRadiusKm: true, latitude: true, longitude: true } } };
+
+// A request needs some time to be matched and delivered, and is for the near future only
+// (a request for next year would sit open and be matched now)
+export const REQUEST_MIN_LEAD_MINUTES = 30;
+export const REQUEST_MAX_AHEAD_DAYS = 14;
 
 function checkRequest(data, ngo, now = new Date()) {
   if (data.requiredBy && data.requiredBy <= now) throw badRequest('Required-by time must be in the future');
+  if (data.requiredBy && data.requiredBy < new Date(now.getTime() + REQUEST_MIN_LEAD_MINUTES * 60_000)) {
+    throw badRequest(`Allow at least ${REQUEST_MIN_LEAD_MINUTES} minutes for matching and delivery: set Needed by later`);
+  }
+  if (data.requiredBy && data.requiredBy > new Date(now.getTime() + REQUEST_MAX_AHEAD_DAYS * 86_400_000)) {
+    throw badRequest(`Requests can be made at most ${REQUEST_MAX_AHEAD_DAYS} days ahead`);
+  }
   if (data.requestedQuantity && ngo.dailyCapacity && data.requestedQuantity > ngo.dailyCapacity) {
     throw badRequest(`Request cannot exceed your daily capacity of ${ngo.dailyCapacity} servings`);
   }

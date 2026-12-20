@@ -3,12 +3,22 @@
 const TZ = 'Asia/Karachi';
 const PK_OFFSET_MS = 5 * 3_600_000;
 
-const fmt = (options) => new Intl.DateTimeFormat('en-GB', { timeZone: TZ, ...options });
-const DATE_TIME = fmt({ day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true });
-const DATE = fmt({ day: 'numeric', month: 'short', year: 'numeric' });
-const TIME = fmt({ hour: 'numeric', minute: '2-digit', hour12: true });
-const DATE_ONLY = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' });
-const DAY_SHORT = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short' });
+// Fills {slots} in the short texts built here
+const tr = (text, vars = {}) => Object.entries(vars).reduce((out, [k, v]) => out.replaceAll(`{${k}}`, String(v)), text);
+
+// One cached formatter per format
+const locale = () => 'en-GB';
+const cache = new Map();
+const formatter = (name, options) => {
+  const key = `${name}:${locale()}`;
+  if (!cache.has(key)) cache.set(key, new Intl.DateTimeFormat(locale(), options));
+  return cache.get(key);
+};
+const DATE_TIME = { format: (d) => formatter('dt', { timeZone: TZ, day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true }).format(d) };
+const DATE = { format: (d) => formatter('d', { timeZone: TZ, day: 'numeric', month: 'short', year: 'numeric' }).format(d) };
+const TIME = { format: (d) => formatter('t', { timeZone: TZ, hour: 'numeric', minute: '2-digit', hour12: true }).format(d) };
+const DATE_ONLY = { format: (d) => formatter('do', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' }).format(d) };
+const DAY_SHORT = { format: (d) => formatter('ds', { timeZone: 'UTC', day: 'numeric', month: 'short' }).format(d) };
 
 const valid = (v) => v !== null && v !== undefined && v !== '' && !Number.isNaN(new Date(v).getTime());
 
@@ -40,7 +50,7 @@ export const num = (n) => (n === null || n === undefined ? '-' : new Intl.Number
 export const percent = (ratio, digits = 0) => (ratio === null || ratio === undefined ? '-' : `${(ratio * 100).toFixed(digits)}%`);
 export const plural = (n, word, many = `${word}s`) => `${num(n)} ${n === 1 ? word : many}`;
 export const servings = (n) => plural(n, 'serving');
-export const km = (n) => (n === null || n === undefined ? '-' : `${n} km`);
+export const km = (n) => (n === null || n === undefined ? '-' : tr('{n} km', { n }));
 
 /** "in 24 min", "3 h left", "5 min ago". */
 export function relative(v, now = Date.now()) {
@@ -48,17 +58,17 @@ export function relative(v, now = Date.now()) {
   const diff = new Date(v).getTime() - now;
   const abs = Math.abs(diff);
   const text =
-    abs < 3_600_000 ? `${Math.max(1, Math.round(abs / 60_000))} min`
-    : abs < 172_800_000 ? `${Math.round(abs / 3_600_000)} h`
-    : `${Math.round(abs / 86_400_000)} days`;
-  return diff >= 0 ? `in ${text}` : `${text} ago`;
+    abs < 3_600_000 ? tr('{n} min', { n: Math.max(1, Math.round(abs / 60_000)) })
+    : abs < 172_800_000 ? tr('{n} h', { n: Math.round(abs / 3_600_000) })
+    : tr('{n} days', { n: Math.round(abs / 86_400_000) });
+  return diff >= 0 ? tr('in {text}', { text }) : tr('{text} ago', { text });
 }
 
 export function hoursLeftText(hoursLeft) {
   if (hoursLeft === null || hoursLeft === undefined) return '';
-  if (hoursLeft <= 0) return 'Past safe time';
-  if (hoursLeft < 1) return `${Math.max(1, Math.round(hoursLeft * 60))} min safe`;
-  return `${hoursLeft < 10 ? hoursLeft : Math.round(hoursLeft)} h safe`;
+  if (hoursLeft <= 0) return tr('Past safe time');
+  if (hoursLeft < 1) return tr('{n} min safe', { n: Math.max(1, Math.round(hoursLeft * 60)) });
+  return tr('{n} h safe', { n: hoursLeft < 10 ? hoursLeft : Math.round(hoursLeft) });
 }
 
 export const hourLabel = (h) => `${((h + 11) % 12) + 1} ${h < 12 ? 'am' : 'pm'}`;

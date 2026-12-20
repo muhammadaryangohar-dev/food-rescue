@@ -6,6 +6,7 @@ import { otpLimiter } from '../../middleware/rateLimit.js';
 import * as service from './rescue.service.js';
 import * as trips from './trip.service.js';
 import * as ratings from '../riders/rating.service.js';
+import { statusList } from '../../lib/validators.js';
 
 const router = Router();
 router.use(authenticate);
@@ -29,7 +30,7 @@ router.get('/available', requireRole('VOLUNTEER'), validate({ query: z.object({ 
   res.json({ tasks: await service.listAvailableTasks(req.user, { all: req.q.all === 'true' }) });
 });
 
-router.get('/mine', validate({ query: z.object({ status: z.string().regex(/^[A-Z_,]+$/).optional() }) }), async (req, res) => {
+router.get('/mine', validate({ query: z.object({ status: statusList(['OPEN', 'CLAIMED', 'PICKED_UP', 'DELIVERED', 'LOCKED', 'CANCELLED']).optional() }) }), async (req, res) => {
   res.json({ tasks: await service.listMyTasks(req.user, req.q) });
 });
 

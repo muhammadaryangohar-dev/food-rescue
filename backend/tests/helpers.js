@@ -42,17 +42,24 @@ export const user = (email) => prisma.user.findUniqueOrThrow({ where: { email },
 export const H = 3_600_000;
 export const inHours = (h) => new Date(Date.now() + h * H);
 
-export async function makeListing({ quantity = 50, categoryId = 1, safeHours = 4, deadlineHours = 3 } = {}) {
+/**
+ * A listing created through the real rules (prepared 30 min ago, collect within 2 h, safe for
+ * 3.25 h more). Tests that need other times (food close to expiry, a short collection window)
+ * get them set afterwards, as if time had passed: the API would rightly refuse to create them.
+ */
+export async function makeListing({ quantity = 50, categoryId = 1, safeHours = 5.25, deadlineHours = 2 } = {}) {
   const donor = await user('restaurant@foodrescue.test');
-  return createListing(donor, {
+  const listing = await createListing(donor, {
     categoryId,
     description: 'Test food',
     confirmedQuantity: quantity,
     preparedAt: new Date(Date.now() - 30 * 60_000),
-    safeUntil: inHours(safeHours),
-    collectionDeadline: inHours(deadlineHours),
+    safeUntil: inHours(5.25),
+    collectionDeadline: inHours(2),
     safetyConfirmed: true,
   });
+  if (safeHours === 5.25 && deadlineHours === 2) return listing;
+  return prisma.surplusListing.update({ where: { id: listing.id }, data: { safeUntil: inHours(safeHours), collectionDeadline: inHours(deadlineHours) } });
 }
 
 export async function makeRequest({ quantity = 30, categoryId = 1, email = 'ngo@foodrescue.test', requiredHours = 5 } = {}) {

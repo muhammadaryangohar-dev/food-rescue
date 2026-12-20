@@ -19,7 +19,7 @@ import { PrismaClient } from '@prisma/client';
 import { CONFIG_DEFAULTS } from '../src/config/defaults.js';
 import { findArea } from '../src/lib/areas.js';
 import { newNonce, deriveOtp, hashOtp } from '../src/lib/otp.js';
-import { cnicFingerprint } from '../src/lib/riders.js';
+import { cnicFingerprint, encryptCnic } from '../src/lib/riders.js';
 import { cityOfArea, AUTHORITY_FOR_CITY } from '../src/lib/access.js';
 import { haversineKm } from '../src/lib/haversine.js';
 import { fareForKm } from '../src/lib/fares.js';
@@ -189,6 +189,7 @@ async function seedBase(client, passwordHash) {
       noShowCount: rider.noShows,
       cnicHash: cnicFingerprint(cnic),
       cnicLast4: cnic.slice(-4),
+      cnicEncrypted: encryptCnic(cnic), // fictional number, stored encrypted like a real one
       vehicleType: rider.vehicle,
       maxServings: rider.capacity,
       emergencyContactName: `${RELATION[i % 4]} of ${rider.name}`,

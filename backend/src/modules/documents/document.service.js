@@ -8,7 +8,7 @@
 //   - a rider's files: also the NGOs the rider has applied to or works for, so they can
 //     check the rider before approving (and the face photo against the real person)
 import { prisma } from '../../lib/prisma.js';
-import { badRequest, forbidden, notFound } from '../../lib/errors.js';
+import { badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
 import { notifyUsers, adminUserIds } from '../../lib/notify.js';
 import { readText, parseCertificate } from '../../lib/ocr.js';
 
@@ -32,8 +32,22 @@ function decode({ dataBase64, mimeType }) {
   const buffer = Buffer.from(data, 'base64');
   if (buffer.length === 0) throw badRequest('The file is empty');
   if (buffer.length > MAX_BYTES) throw badRequest('The file is larger than 3 MB. Upload a smaller picture.');
+  // The file must really be what it says (its first bytes), not just labelled so
+  if (!looksLike(buffer, type)) throw badRequest('This file is not a real JPG, PNG, WebP picture or PDF. Upload the original photo or scan.');
   return { buffer, mimeType: type };
 }
+
+/** File signatures ("magic bytes") of the allowed types. */
+function looksLike(b, type) {
+  if (type === 'image/png') return b.length > 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  if (type === 'image/jpeg') return b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
+  if (type === 'image/webp') return b.length > 12 && b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WEBP';
+  if (type === 'application/pdf') return b.length > 5 && b.toString('ascii', 0, 5) === '%PDF-';
+  return false;
+}
+
+// Enough for re-uploads of a blurry picture, without letting one account fill the database
+const MAX_PER_KIND = 10;
 
 /** Upload a document for the current user's organisation or rider profile. */
 export async function upload(user, { kind, fileName, mimeType, dataBase64, vehicleId }) {
@@ -53,6 +67,9 @@ export async function upload(user, { kind, fileName, mimeType, dataBase64, vehic
     }
   } else {
     throw badRequest('Unknown document type');
+  }
+  if ((await prisma.document.count({ where: { kind, ...owner } })) >= MAX_PER_KIND) {
+    throw conflict(`You have uploaded ${MAX_PER_KIND} of these already. Contact an administrator if you need to replace one.`);
   }
 
   const doc = await prisma.document.create({

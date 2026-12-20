@@ -22,6 +22,8 @@ export function errorHandler(err, req, res, _next) {
   if (err instanceof Prisma.PrismaClientKnownRequestError) {
     if (err.code === 'P2002') {
       const fields = [].concat(err.meta?.target || []).join(', ');
+      // Two sign-ups with the same email at the same moment: say it plainly
+      if (fields.includes('email')) return res.status(409).json({ error: { code: 'DUPLICATE', message: 'An account with this email already exists' } });
       return res.status(409).json({ error: { code: 'DUPLICATE', message: `Already exists (${fields})` } });
     }
     if (err.code === 'P2025') return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Record not found' } });
@@ -31,6 +33,12 @@ export function errorHandler(err, req, res, _next) {
     if (err.code === 'P2024' || err.code === 'P2028') {
       return res.status(503).json({ error: { code: 'BUSY', message: 'The server is busy right now. Please try again in a moment.' } });
     }
+  }
+
+  // A value Prisma could not use (e.g. an unknown status in a filter): the request was wrong,
+  // not the server. The routes validate inputs; this is a safety net.
+  if (err instanceof Prisma.PrismaClientValidationError) {
+    return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Some of the values sent are not valid' } });
   }
 
   // A CHECK constraint in the database rejected the write (last line of defence)

@@ -114,3 +114,13 @@ The photos in `src/assets/photos` are the team's supplied images. **Check that y
 ## Deploying (Vercel)
 
 Set `VITE_API_URL` to the deployed API (ending `/api`), set the back-end's `CLIENT_URL` to the front-end's address, and send every path to `index.html` (a single-page-app rewrite).
+
+
+## Design system, languages and themes (2026-12-20)
+- **One design system for every page** (`src/index.css`): the FoodRescue greens and the logo orange, Plus Jakarta Sans / DM Sans , one radius scale, one card (`.panel`, `.panel-link` lifts on hover) and one button style. Motion: `.page-enter`, `.stagger`, `.fade-in`, `.pop-in`, `.skeleton`, dialog and progress transitions; all reduced when the device asks for less motion.
+- **Dark mode**: a switch in every top bar (`components/ui/Preferences.jsx`, `context/PreferencesContext.jsx`, kept in the browser). English only: Urdu was added and then removed on 2026-12-20; screens still call `t('text', { n })`, which fills in the `{slots}`.
+- **Shared parts:** `Figures` count up, `Loading` shows skeletons, `EmptyState` takes `tips`, `ProgressSteps` and `TaskProgress` show where a delivery is, `useApi` also refreshes when you come back to the tab.
+- **New pages:** public `/partners` (Food Rescue Partners), rider `/rider/earnings`, admin command centre (live map, alerts) as the admin home. Restaurant, marquee and NGO dashboards redesigned (cook-this-much cards, live arrival times, rider pay).
+
+### Design v2 (2026-12-20)
+White cards on a tinted workspace; every portal home opens with a deep-green `Welcome` banner (slowly drifting light); `Figures` are stat cards with coloured icon badges; `Board`, `PageHeader` and charts take an icon; `Shortcuts` are tiles; documents show as picture tiles; `LiveTicker` (`components/domain/LiveTicker.jsx`) scrolls the latest delivered rescues on the home page, Partners page and each portal home. Rider sign-up asks for all documents together, including the vehicle papers.

@@ -25,7 +25,8 @@ const business = (over = {}) => ({
   password: 'Secret123',
   role: 'DONOR',
   donorType: 'MARQUEE_CATERER',
-  organisation: { name: 'Test Marquee', address: 'Park Road', area: 'Park Road (Chak Shahzad)', licenceNumber: `IFA-T-${Math.floor(Math.random() * 1e6)}`, licenceExpiresOn: daysFromNow(200) },
+  // A new name each time: the same name in the same area is refused (2026-12-20)
+  organisation: { name: `Test Marquee ${Math.random().toString(36).replace(/[^a-z]/g, '').slice(0, 5)}`, address: 'Park Road', area: 'Park Road (Chak Shahzad)', licenceNumber: `IFA-T-${Math.floor(Math.random() * 1e6)}`, licenceExpiresOn: daysFromNow(200) },
   ...over,
 });
 
@@ -203,11 +204,11 @@ describe('a listing always belongs to the donor business', () => {
     const event = await prisma.event.create({ data: { organisationId: caterer.organisationId, name: 'Mehndi', date: new Date(), venue: 'Hall B', expectedGuests: 300, status: 'COMPLETED' } });
     const qorma = await prisma.foodCategory.findUnique({ where: { name: 'Qorma and salan' } });
     // Marquees list from the event categories, not the restaurant ones
-    await expect(createListing(caterer, { eventId: event.id, categoryId: 1, description: 'x', confirmedQuantity: 10, preparedAt: new Date(Date.now() - 30 * 60_000), safeUntil: inHours(4), collectionDeadline: inHours(3), safetyConfirmed: true })).rejects.toMatchObject({ status: 400 });
-    await expect(createListing(await user('restaurant@foodrescue.test'), { categoryId: qorma.id, description: 'x', confirmedQuantity: 10, preparedAt: new Date(Date.now() - 30 * 60_000), safeUntil: inHours(4), collectionDeadline: inHours(3), safetyConfirmed: true })).rejects.toMatchObject({ status: 400 });
+    await expect(createListing(caterer, { eventId: event.id, categoryId: 1, description: 'x', confirmedQuantity: 10, preparedAt: new Date(Date.now() - 30 * 60_000), safeUntil: inHours(5.25), collectionDeadline: inHours(2), safetyConfirmed: true })).rejects.toMatchObject({ status: 400 });
+    await expect(createListing(await user('restaurant@foodrescue.test'), { categoryId: qorma.id, description: 'x', confirmedQuantity: 10, preparedAt: new Date(Date.now() - 30 * 60_000), safeUntil: inHours(5.25), collectionDeadline: inHours(2), safetyConfirmed: true })).rejects.toMatchObject({ status: 400 });
     const listing = await createListing(caterer, {
       eventId: event.id, categoryId: qorma.id, description: 'Mehndi leftovers', confirmedQuantity: 60,
-      preparedAt: new Date(Date.now() - 30 * 60_000), safeUntil: inHours(4), collectionDeadline: inHours(3), safetyConfirmed: true,
+      preparedAt: new Date(Date.now() - 30 * 60_000), safeUntil: inHours(5.25), collectionDeadline: inHours(2), safetyConfirmed: true,
     });
     expect(listing.organisationId).toBe(caterer.organisationId);
     expect(listing.eventId).toBe(event.id);
@@ -215,9 +216,9 @@ describe('a listing always belongs to the donor business', () => {
     expect(listing.donorName).toBe('Park Road Banquet Hall (event: Mehndi)');
 
     // A marquee cannot list food without an event, and cannot use someone else's event
-    await expect(createListing(caterer, { categoryId: 1, description: 'x', confirmedQuantity: 10, preparedAt: new Date(), safeUntil: inHours(4), collectionDeadline: inHours(3), safetyConfirmed: true })).rejects.toMatchObject({ status: 400 });
+    await expect(createListing(caterer, { categoryId: 1, description: 'x', confirmedQuantity: 10, preparedAt: new Date(), safeUntil: inHours(5.25), collectionDeadline: inHours(2), safetyConfirmed: true })).rejects.toMatchObject({ status: 400 });
     const serena = await user('events@foodrescue.test');
-    await expect(createListing(serena, { eventId: event.id, categoryId: 1, description: 'x', confirmedQuantity: 10, preparedAt: new Date(), safeUntil: inHours(4), collectionDeadline: inHours(3), safetyConfirmed: true })).rejects.toMatchObject({ status: 403 });
+    await expect(createListing(serena, { eventId: event.id, categoryId: 1, description: 'x', confirmedQuantity: 10, preparedAt: new Date(), safeUntil: inHours(5.25), collectionDeadline: inHours(2), safetyConfirmed: true })).rejects.toMatchObject({ status: 403 });
   });
 });
 
@@ -287,5 +288,18 @@ describe('public NGO directory for households (opt-in)', () => {
     await prisma.user.updateMany({ where: { organisationId: robin.id }, data: { active: false } });
     expect((await request(app).get('/api/ngos')).body.ngos.map((n) => n.name)).not.toContain('Robin Hood Army Islamabad');
     await prisma.user.updateMany({ where: { organisationId: robin.id }, data: { active: true } });
+  });
+});
+
+describe('the same business registered twice is refused (2026-12-20)', () => {
+  it('same name in the same area, any capital letters', async () => {
+    const a = business();
+    a.organisation.name = 'Twin Marquee Hall';
+    expect((await request(app).post('/api/auth/register').send(a)).status).toBe(201);
+    const b = business();
+    b.organisation.name = 'twin marquee hall';
+    const res = await request(app).post('/api/auth/register').send(b);
+    expect(res.status).toBe(409);
+    expect(res.body.error.message).toMatch(/already registered/);
   });
 });

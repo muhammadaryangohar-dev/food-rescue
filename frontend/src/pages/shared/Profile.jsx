@@ -1,9 +1,11 @@
 // Profile and password. Only changed fields are sent: for a donor, touching a
 // licence field sends the business back to "waiting for verification".
 import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Bike, Building2, Car, FileText, KeyRound, UserRound } from 'lucide-react';
 import { authApi, documentApi, riderApi } from '../../api/index.js';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { useT } from '../../context/PreferencesContext.jsx';
 import { useAction } from '../../context/ToastContext.jsx';
 import { useApi, useTitle } from '../../hooks/useApi.js';
 import { CITY_AUTHORITY, DOCUMENT_LABEL, DONOR_TYPE_LABEL, NGO_TYPE_LABEL, ROLE_LABEL, VEHICLE_CAPACITY, VEHICLE_CHOICES, VEHICLE_LABEL } from '../../lib/constants.js';
@@ -13,49 +15,57 @@ import { Button, Checkbox, ConfirmDialog, Facts, Field, FormError, Input, PageHe
 import { Avatar } from '../../components/ui/dashboard.jsx';
 import LocationFields from '../../components/domain/LocationFields.jsx';
 import RiderFields, { CONDUCT, isEmail, isPhone, riderErrors } from '../../components/domain/RiderFields.jsx';
+import { MESSAGES, isCnic, isDrivingLicence, isOrgName, isPersonName, isVehicleRegistration, isWhole } from '../../lib/validate.js';
+import { pkDate } from '../../lib/format.js';
 import { VerificationNotice } from '../../components/domain/Common.jsx';
 
-function useSaver() {
+/** Saves the profile; server field errors (e.g. organisation.ownerName) go next to their fields. */
+function useSaver(setFieldErrors) {
+  const t = useT();
   const { setUser } = useAuth();
   const [run, pending] = useAction();
   const [error, setError] = useState(null);
-  const save = (body, success = 'Saved.') => {
+  const save = (body, success = t('Saved.')) => {
     setError(null);
-    return run(() => authApi.updateMe(body), { success, onDone: setUser, onError: (e) => { setError(e); return true; } });
+    return run(() => authApi.updateMe(body), { success, onDone: setUser, onError: (e) => { setError(e); if (e.fieldErrors) setFieldErrors?.((v) => ({ ...v, ...e.fieldErrors })); return true; } });
   };
   return { save, pending, error, setError };
 }
 
 function AccountForm() {
+  const t = useT();
   const { user } = useAuth();
   const [name, setName] = useState(user.name);
   const [phone, setPhone] = useState(user.phone ?? '');
   const [errors, setErrors] = useState({});
-  const { save, pending, error } = useSaver();
+  const { save, pending, error } = useSaver(setErrors);
   const submit = (e) => {
     e.preventDefault();
     const found = {};
-    if (name.trim().length < 2) found.name = 'Name is required';
-    if (phone && !isPhone(phone)) found.phone = 'Enter a valid phone number';
+    if (name.trim().length < 2) found.name = t('Name is required');
+    else if (!isPersonName(name)) found.name = MESSAGES.personName;
+    if (phone && !isPhone(phone)) found.phone = MESSAGES.phone;
+    if (user.role === 'VOLUNTEER' && !phone.trim()) found.phone = t('Food Riders need a mobile number');
     setErrors(found);
     if (Object.keys(found).length) return;
     save({ name: name.trim(), phone: phone.trim() || null });
   };
   return (
     <Panel>
-      <h2 className="mb-4 text-xl font-bold">Your account</h2>
-      <Facts className="mb-5" items={[['Email', user.email], ['Role', user.role === 'DONOR' ? DONOR_TYPE_LABEL[user.donorType] : ROLE_LABEL[user.role]]]} />
+      <h2 className="mb-4 text-xl font-bold">{t('Your account')}</h2>
+      <Facts className="mb-5" items={[[t('Email'), user.email], [t('Role'), t(user.role === 'DONOR' ? DONOR_TYPE_LABEL[user.donorType] : ROLE_LABEL[user.role])]]} />
       <form onSubmit={submit} noValidate className="grid gap-4 sm:grid-cols-2">
         <div className="sm:col-span-2"><FormError error={error} /></div>
-        <Field label="Full name" error={errors.name}><Input value={name} onChange={(e) => setName(e.target.value)} /></Field>
-        <Field label="Phone" error={errors.phone}><Input type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} /></Field>
-        <Button type="submit" loading={!!pending} className="justify-self-start">Save account</Button>
+        <Field label={t('Full name')} error={errors.name && t(errors.name)}><Input value={name} onChange={(e) => setName(e.target.value)} maxLength={100} /></Field>
+        <Field label={t('Phone')} error={errors.phone && t(errors.phone)}><Input type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} maxLength={16} placeholder="0300-1234567" /></Field>
+        <Button type="submit" loading={!!pending} className="justify-self-start">{t('Save account')}</Button>
       </form>
     </Panel>
   );
 }
 
-const LICENCE_KEYS = ['licenceNumber', 'licenceAuthority', 'licenceExpiresOn', 'city'];
+// Changing any of these (the name must match the certificate) sends the business back for checking
+const LICENCE_KEYS = ['licenceNumber', 'licenceAuthority', 'licenceExpiresOn', 'city', 'name'];
 
 function orgValues(org, isNgo) {
   const base = {
@@ -64,7 +74,7 @@ function orgValues(org, isNgo) {
   };
   return isNgo
     ? { ...base, ngoType: org.ngoType ?? '', beneficiaries: String(org.beneficiaries ?? ''), dailyCapacity: String(org.dailyCapacity ?? ''), serviceRadiusKm: String(org.serviceRadiusKm ?? ''), description: org.description ?? '', showInDirectory: org.showInDirectory }
-    : { ...base, city: org.city ?? 'Islamabad', licenceNumber: org.licenceNumber ?? '', licenceAuthority: org.licenceAuthority ?? CITY_AUTHORITY[org.city ?? 'Islamabad'], licenceExpiresOn: org.licenceExpiresOn?.slice(0, 10) ?? '', ownerName: org.ownerName ?? '', ownerCnic: '' };
+    : { ...base, city: org.city ?? 'Islamabad', licenceNumber: org.licenceNumber ?? '', licenceAuthority: org.licenceAuthority ?? CITY_AUTHORITY[org.city ?? 'Islamabad'], licenceExpiresOn: org.licenceExpiresOn?.slice(0, 10) ?? '', ownerName: org.ownerName ?? '', ownerCnic: '', partnerListed: !!org.partnerListed };
 }
 
 function orgChanges(before, now) {
@@ -78,76 +88,86 @@ function orgChanges(before, now) {
 }
 
 function OrganisationForm() {
+  const t = useT();
+  const tr = (message) => message && t(message);
   const { user } = useAuth();
   const isNgo = user.role === 'NGO';
   const [f, setF] = useState(() => orgValues(user.organisation, isNgo));
   const [errors, setErrors] = useState({});
   const [confirm, setConfirm] = useState(null);
-  const { save, pending, error } = useSaver();
+  const { save, pending, error } = useSaver(setErrors);
   const set = (patch) => setF((v) => ({ ...v, ...patch }));
   const bind = (key) => ({ value: f[key] ?? '', onChange: (e) => set({ [key]: e.target.value }) });
 
   const submit = (e) => {
     e.preventDefault();
     const found = {};
-    if ((f.name ?? '').trim().length < 2) found['organisation.name'] = 'Organisation name is required';
-    if ((f.address ?? '').trim().length < 3) found['organisation.address'] = 'Address is required';
-    if (!(f.area ?? '').trim()) found['organisation.area'] = 'Area is required';
-    if (f.contactPhone && !isPhone(f.contactPhone)) found['organisation.contactPhone'] = 'Enter a valid phone number';
-    if (f.contactEmail && !isEmail(f.contactEmail)) found['organisation.contactEmail'] = 'Enter a valid email address';
+    if ((f.name ?? '').trim().length < 2) found['organisation.name'] = t('Organisation name is required');
+    else if (!isOrgName(f.name)) found['organisation.name'] = MESSAGES.orgName;
+    if ((f.address ?? '').trim().length < 3) found['organisation.address'] = t('Address is required');
+    if (!(f.area ?? '').trim()) found['organisation.area'] = t('Area is required');
+    if (f.contactPhone && !isPhone(f.contactPhone)) found['organisation.contactPhone'] = MESSAGES.phone;
+    if (f.contactEmail && !isEmail(f.contactEmail)) found['organisation.contactEmail'] = t('Enter a valid email address');
     if (isNgo) {
-      if (Number(f.dailyCapacity) > Number(f.beneficiaries) * 3) found['organisation.dailyCapacity'] = `At most 3 servings per person served (${Number(f.beneficiaries) * 3})`;
-      if (f.showInDirectory && !f.contactPhone && !f.contactEmail) found['organisation.contactPhone'] = 'Add a public contact phone or email to appear in the NGO directory';
+      if (!isWhole(f.beneficiaries, 1)) found['organisation.beneficiaries'] = t('People served: a whole number from 1');
+      if (!isWhole(f.dailyCapacity, 1)) found['organisation.dailyCapacity'] = t('Daily capacity: a whole number from 1');
+      else if (isWhole(f.beneficiaries, 1) && Number(f.dailyCapacity) > Number(f.beneficiaries) * 3) found['organisation.dailyCapacity'] = t('At most 3 servings per person served ({n})', { n: Number(f.beneficiaries) * 3 });
+      if (!(Number(f.serviceRadiusKm) >= 0.5 && Number(f.serviceRadiusKm) <= 200)) found['organisation.serviceRadiusKm'] = t('Between 0.5 and 200 km');
+      if (f.showInDirectory && !f.contactPhone && !f.contactEmail) found['organisation.contactPhone'] = t('Add a public contact phone or email to appear in the NGO directory');
     } else {
-      if (f.licenceAuthority !== CITY_AUTHORITY[f.city]) found['organisation.licenceAuthority'] = `${f.city} businesses need a ${CITY_AUTHORITY[f.city]} certificate`;
-      if (f.ownerCnic && !/^\d{5}-?\d{7}-?\d$/.test(f.ownerCnic.trim())) found['organisation.ownerCnic'] = 'Enter the 13-digit CNIC';
+      if (f.licenceAuthority !== CITY_AUTHORITY[f.city]) found['organisation.licenceAuthority'] = t('{city} businesses need a {authority} certificate', { city: t(f.city), authority: t(CITY_AUTHORITY[f.city]) });
+      if (f.ownerCnic && !isCnic(f.ownerCnic)) found['organisation.ownerCnic'] = MESSAGES.cnic;
+      if (f.ownerName && !isPersonName(f.ownerName)) found['organisation.ownerName'] = t("Owner's name: {problem}", { problem: t(MESSAGES.personName).toLowerCase() });
+      if (f.licenceNumber && (f.licenceNumber.trim().length < 3 || f.licenceNumber.trim().length > 50)) found['organisation.licenceNumber'] = t('The licence number must be 3 to 50 characters');
+      if (f.licenceExpiresOn && f.licenceExpiresOn < pkDate()) found['organisation.licenceExpiresOn'] = t('This licence has already expired');
     }
     setErrors(found);
     if (Object.keys(found).length) return;
     const changes = orgChanges(orgValues(user.organisation, isNgo), f);
     if (Object.keys(changes).length === 0) return;
     if (!isNgo && LICENCE_KEYS.some((k) => k in changes)) setConfirm(changes);
-    else save({ organisation: changes }, 'Organisation saved.');
+    else save({ organisation: changes }, t('Organisation saved.'));
   };
 
   return (
     <Panel>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-xl font-bold">Organisation</h2>
+        <h2 className="text-xl font-bold">{t('Organisation')}</h2>
         <Status value={user.organisation.verificationStatus} />
       </div>
       <form onSubmit={submit} noValidate className="grid gap-5">
         <FormError error={error} />
-        <Field label="Name" error={errors['organisation.name']}><Input {...bind('name')} /></Field>
+        <Field label={t('Name')} error={tr(errors['organisation.name'])}><Input {...bind('name')} maxLength={150} /></Field>
         <LocationFields values={f} set={set} errors={errors} prefix="organisation." />
         <div className="grid gap-4 sm:grid-cols-2">
           {isNgo ? (
             <>
-              <Field label="Type of NGO"><Select {...bind('ngoType')} options={Object.entries(NGO_TYPE_LABEL)} /></Field>
-              <Field label="People served per day"><Input type="number" min={1} {...bind('beneficiaries')} /></Field>
-              <Field label="Daily capacity (servings)" error={errors['organisation.dailyCapacity']}><Input type="number" min={1} {...bind('dailyCapacity')} /></Field>
-              <Field label="Service radius (km)"><Input type="number" min={0.5} max={200} step="0.5" {...bind('serviceRadiusKm')} /></Field>
-              <Field label="About your work" optional className="sm:col-span-2"><Textarea {...bind('description')} maxLength={500} /></Field>
+              <Field label={t('Type of NGO')}><Select {...bind('ngoType')} options={Object.entries(NGO_TYPE_LABEL).map(([k, v]) => [k, t(v)])} /></Field>
+              <Field label={t('People served per day')} error={tr(errors['organisation.beneficiaries'])}><Input type="number" min={1} max={100000} step={1} {...bind('beneficiaries')} /></Field>
+              <Field label={t('Daily capacity (servings)')} error={tr(errors['organisation.dailyCapacity'])}><Input type="number" min={1} max={100000} step={1} {...bind('dailyCapacity')} /></Field>
+              <Field label={t('Service radius (km)')} error={tr(errors['organisation.serviceRadiusKm'])}><Input type="number" min={0.5} max={200} step="0.5" {...bind('serviceRadiusKm')} /></Field>
+              <Field label={t('About your work')} optional className="sm:col-span-2"><Textarea {...bind('description')} maxLength={500} /></Field>
             </>
           ) : (
             <>
-              <Field label="City"><Select value={f.city} onChange={(e) => set({ city: e.target.value, licenceAuthority: CITY_AUTHORITY[e.target.value] })} options={Object.keys(CITY_AUTHORITY).map((c) => [c, c])} /></Field>
-              <Field label="Issuing authority" error={errors['organisation.licenceAuthority']}><Select {...bind('licenceAuthority')} options={Object.values(CITY_AUTHORITY).map((a) => [a, a])} /></Field>
-              <Field label="Food licence number" optional hint="Read from your certificate if empty." error={errors['organisation.licenceNumber']}><Input {...bind('licenceNumber')} /></Field>
-              <Field label="Licence expires on" optional><Input type="date" {...bind('licenceExpiresOn')} /></Field>
-              <Field label="Owner's name"><Input {...bind('ownerName')} maxLength={100} /></Field>
-              <Field label="Owner's CNIC" optional hint={user.organisation.ownerCnicLast4 ? `On file: ends in ${user.organisation.ownerCnicLast4}. Type a new one to change it.` : 'Only a fingerprint and the last 4 digits are kept.'} error={errors['organisation.ownerCnic']}><Input inputMode="numeric" placeholder="12345-1234567-1" {...bind('ownerCnic')} maxLength={15} /></Field>
+              <Field label={t('City')}><Select value={f.city} onChange={(e) => set({ city: e.target.value, licenceAuthority: CITY_AUTHORITY[e.target.value] })} options={Object.keys(CITY_AUTHORITY).map((c) => [c, t(c)])} /></Field>
+              <Field label={t('Issuing authority')} error={tr(errors['organisation.licenceAuthority'])}><Select {...bind('licenceAuthority')} options={Object.values(CITY_AUTHORITY).map((a) => [a, t(a)])} /></Field>
+              <Field label={t('Food licence number')} optional hint={t('Read from your certificate if empty.')} error={tr(errors['organisation.licenceNumber'])}><Input {...bind('licenceNumber')} maxLength={50} /></Field>
+              <Field label={t('Licence expires on')} optional error={tr(errors['organisation.licenceExpiresOn'])}><Input type="date" min={pkDate()} {...bind('licenceExpiresOn')} /></Field>
+              <Field label={t("Owner's name")} error={tr(errors['organisation.ownerName'])}><Input {...bind('ownerName')} maxLength={100} /></Field>
+              <Field label={t("Owner's CNIC")} optional hint={user.organisation.ownerCnicLast4 ? t('On file: ends in {digits}. Type it again so the administrator can see it in full (stored encrypted).', { digits: user.organisation.ownerCnicLast4 }) : t('Stored encrypted. Only the administrator can see it.')} error={tr(errors['organisation.ownerCnic'])}><Input inputMode="numeric" placeholder="12345-1234567-1" {...bind('ownerCnic')} maxLength={15} /></Field>
             </>
           )}
-          <Field label={isNgo ? 'Public contact phone' : 'Contact phone'} optional error={errors['organisation.contactPhone']}><Input type="tel" {...bind('contactPhone')} /></Field>
-          <Field label={isNgo ? 'Public contact email' : 'Contact email'} optional error={errors['organisation.contactEmail']}><Input type="email" {...bind('contactEmail')} /></Field>
-          {isNgo && <Checkbox className="sm:col-span-2" label="List us in the public NGO directory" hint="Shows name, type, area, description and public contact. Never your address. Only verified NGOs appear." checked={f.showInDirectory} onChange={(e) => set({ showInDirectory: e.target.checked })} />}
+          <Field label={isNgo ? t('Public contact phone') : t('Contact phone')} optional error={tr(errors['organisation.contactPhone'])}><Input type="tel" {...bind('contactPhone')} maxLength={16} /></Field>
+          <Field label={isNgo ? t('Public contact email') : t('Contact email')} optional error={tr(errors['organisation.contactEmail'])}><Input type="email" {...bind('contactEmail')} maxLength={254} /></Field>
+          {!isNgo && <Checkbox className="sm:col-span-2" label={t('Show us on the Partners page')} hint={t('People see your name, area, meals given to NGOs and your partner badge, so they can choose restaurants that share food. Never your leftovers or daily figures. Only verified businesses that have donated appear.')} checked={f.partnerListed} onChange={(e) => set({ partnerListed: e.target.checked })} />}
+          {isNgo && <Checkbox className="sm:col-span-2" label={t('List us in the public NGO directory')} hint={t('Shows name, type, area, description and public contact. Never your address. Only verified NGOs appear.')} checked={f.showInDirectory} onChange={(e) => set({ showInDirectory: e.target.checked })} />}
         </div>
-        <Button type="submit" loading={!!pending} className="justify-self-start">Save organisation</Button>
+        <Button type="submit" loading={!!pending} className="justify-self-start">{t('Save organisation')}</Button>
       </form>
-      <ConfirmDialog open={!!confirm} onClose={() => setConfirm(null)} title="Send the licence for checking again?" confirmLabel="Save and re-verify"
-        onConfirm={() => save({ organisation: confirm }, 'Saved. An administrator will check the new licence.')}>
-        Changing your food licence puts your business back to "waiting for approval". You cannot post food until an administrator verifies it.
+      <ConfirmDialog open={!!confirm} onClose={() => setConfirm(null)} title={t('Send the licence for checking again?')} confirmLabel={t('Save and re-verify')} pending={!!pending}
+        onConfirm={() => save({ organisation: confirm }, t('Saved. An administrator will check the new licence.'))}>
+        {t('Changing your food licence or business name puts your business back to "waiting for approval". You cannot post food until an administrator verifies it.')}
       </ConfirmDialog>
     </Panel>
   );
@@ -158,6 +178,7 @@ export function riderValues(p) {
   return {
     vehicleType: s(p.vehicleType), maxServings: s(p.maxServings), drivingLicenceNumber: s(p.drivingLicenceNumber), emergencyContactName: s(p.emergencyContactName), emergencyContactPhone: s(p.emergencyContactPhone),
     serviceArea: s(p.serviceArea), availability: s(p.availability), availableFromHour: s(p.availableFromHour), availableToHour: s(p.availableToHour), workRadiusKm: s(p.workRadiusKm),
+    cnic: '',
   };
 }
 
@@ -171,6 +192,7 @@ export function riderChanges(before, now) {
   }
   if ('vehicleType' in changes && !changes.vehicleType) delete changes.vehicleType;
   if ('drivingLicenceNumber' in changes && !changes.drivingLicenceNumber) delete changes.drivingLicenceNumber;
+  if ('cnic' in changes && !changes.cnic) delete changes.cnic;
   if ('availableFromHour' in changes || 'availableToHour' in changes) {
     changes.availableFromHour = now.availableFromHour === '' ? null : Number(now.availableFromHour);
     changes.availableToHour = now.availableToHour === '' ? null : Number(now.availableToHour);
@@ -179,36 +201,44 @@ export function riderChanges(before, now) {
 }
 
 function RiderForm() {
+  const t = useT();
+  const tr = (message) => message && t(message);
   const { user } = useAuth();
   const profile = user.volunteerProfile;
   const [f, setF] = useState(() => riderValues(profile));
   const [accept, setAccept] = useState(false);
   const [errors, setErrors] = useState({});
-  const { save, pending, error } = useSaver();
+  const { save, pending, error } = useSaver(setErrors);
   const submit = (e) => {
     e.preventDefault();
-    const found = riderErrors(f);
+    const found = riderErrors(f, t);
+    if (!f.drivingLicenceNumber.trim()) found['volunteer.drivingLicenceNumber'] = t('Enter your driving licence number');
+    else if (!isDrivingLicence(f.drivingLicenceNumber)) found['volunteer.drivingLicenceNumber'] = MESSAGES.drivingLicence;
+    if (f.cnic && !isCnic(f.cnic)) found['volunteer.cnic'] = MESSAGES.cnic;
     setErrors(found);
     if (Object.keys(found).length) return;
     const changes = riderChanges(riderValues(profile), f);
     if (accept) changes.acceptConduct = true;
-    if (Object.keys(changes).length) save({ volunteer: changes }, 'Rider details saved.');
+    if (Object.keys(changes).length) save({ volunteer: changes }, t('Rider details saved.'));
   };
   return (
     <Panel>
-      <h2 className="mb-1 text-xl font-bold">Rider details</h2>
-      <p className="mb-5 text-sm text-ink-soft">CNIC on file ends in {profile.cnicLast4 ?? 'not given'}. It cannot be changed here.</p>
+      <h2 className="mb-1 text-xl font-bold">{t('Rider details')}</h2>
+      <p className="mb-5 text-sm text-ink-soft">{t('CNIC on file ends in {digits}.', { digits: profile.cnicLast4 ?? t('not given') })}</p>
       <form onSubmit={submit} noValidate className="grid gap-6">
         <FormError error={error} />
-        <Field label="Driving licence number" hint="The administrator checks it." error={errors['volunteer.drivingLicenceNumber']}><Input value={f.drivingLicenceNumber} onChange={(e) => setF((v) => ({ ...v, drivingLicenceNumber: e.target.value }))} maxLength={30} /></Field>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label={t('Driving licence number')} hint={t('As printed on your licence, e.g. ISB-123456. The administrator checks it.')} error={tr(errors['volunteer.drivingLicenceNumber'])}><Input value={f.drivingLicenceNumber} onChange={(e) => setF((v) => ({ ...v, drivingLicenceNumber: e.target.value }))} maxLength={20} /></Field>
+          <Field label={t('Confirm your CNIC')} optional hint={t('Type your CNIC again so the administrator and your NGOs can see it in full (stored encrypted). It must be the one you registered with.')} error={tr(errors['volunteer.cnic'])}><Input inputMode="numeric" placeholder="12345-1234567-1" autoComplete="off" value={f.cnic} onChange={(e) => setF((v) => ({ ...v, cnic: e.target.value }))} maxLength={15} /></Field>
+        </div>
         <RiderFields values={f} set={(patch) => setF((v) => ({ ...v, ...patch }))} errors={errors} />
         {!profile.conductAcceptedAt && (
           <div className="rounded-lg bg-sand p-4">
-            <ul className="mb-3 list-disc pl-5 text-sm">{CONDUCT.map((c) => <li key={c}>{c}</li>)}</ul>
-            <Checkbox label="I accept the Food Rider code of conduct" checked={accept} onChange={(e) => setAccept(e.target.checked)} />
+            <ul className="mb-3 list-disc pl-5 text-sm">{CONDUCT.map((c) => <li key={c}>{t(c)}</li>)}</ul>
+            <Checkbox label={t('I accept the Food Rider code of conduct')} checked={accept} onChange={(e) => setAccept(e.target.checked)} />
           </div>
         )}
-        <Button type="submit" loading={!!pending} className="justify-self-start">Save rider details</Button>
+        <Button type="submit" loading={!!pending} className="justify-self-start">{t('Save rider details')}</Button>
       </form>
     </Panel>
   );
@@ -216,23 +246,32 @@ function RiderForm() {
 
 /** Uploaded documents: certificate and owner CNIC (donors), CNIC, face, licence (riders). */
 function DocumentsPanel() {
+  const t = useT();
   const { user } = useAuth();
   const query = useApi(() => documentApi.mine(), [], { poll: 20_000 });
-  const kinds = user.role === 'VOLUNTEER' ? ['RIDER_CNIC', 'RIDER_FACE', 'DRIVING_LICENCE'] : user.role === 'DONOR' ? ['FOOD_CERTIFICATE', 'OWNER_CNIC'] : [];
-  const have = new Set((query.data ?? []).map((d) => d.kind));
+  const rider = user.role === 'VOLUNTEER';
+  // A rider's documents are all asked for together, vehicle papers included (for the vehicle in use)
+  const vehicles = useApi(() => riderApi.vehicles(), [], { enabled: rider });
+  const activeVehicle = vehicles.data?.find((v) => v.isActive);
+  const kinds = rider ? ['RIDER_CNIC', 'RIDER_FACE', 'DRIVING_LICENCE', 'VEHICLE_DOCUMENT'] : user.role === 'DONOR' ? ['FOOD_CERTIFICATE', 'OWNER_CNIC'] : [];
+  const hasVehicleDoc = (query.data ?? []).some((d) => d.kind === 'VEHICLE_DOCUMENT' && (!activeVehicle || d.vehicleId === activeVehicle.id));
+  const have = new Set((query.data ?? []).map((d) => d.kind).filter((k) => k !== 'VEHICLE_DOCUMENT'));
+  if (hasVehicleDoc) have.add('VEHICLE_DOCUMENT');
   return (
     <Panel>
-      <h2 className="mb-1 text-xl font-bold">Documents</h2>
-      <p className="text-ink-soft mb-4 text-sm">{user.role === 'VOLUNTEER' ? 'Only administrators and the NGOs you apply to can see these. Vehicle papers are under Vehicles.' : 'Only administrators can see these. A new certificate is read automatically; an administrator checks it.'}</p>
+      <h2 className="mb-1 text-xl font-bold">{t('Documents')}</h2>
+      <p className="text-ink-soft mb-4 text-sm">{rider ? t('The administrator needs all four before approving you. Only administrators and the NGOs you apply to can see them.') : t('Only administrators can see these. A new certificate is read automatically; an administrator checks it.')}</p>
       <div className="grid gap-4">
         {kinds.map((kind) => (
           <div key={kind} className="rounded-lg border border-line p-4">
-            <p className="mb-2 font-semibold">{DOCUMENT_LABEL[kind]} {have.has(kind) ? <span className="text-green text-sm">(uploaded)</span> : <span className="text-danger text-sm">(missing)</span>}</p>
-            <DocumentUploader kind={kind} label={have.has(kind) ? 'Upload a newer one' : 'Choose a file'} onDone={query.reload} />
+            <p className="mb-2 font-semibold">{t(DOCUMENT_LABEL[kind])} {have.has(kind) ? <span className="text-green text-sm">{t('(uploaded)')}</span> : <span className="text-danger text-sm">{t('(missing)')}</span>}</p>
+            {kind === 'VEHICLE_DOCUMENT' && !activeVehicle
+              ? <p className="text-ink-soft text-sm">{t('Add your vehicle under Vehicles first.')}</p>
+              : <DocumentUploader kind={kind} vehicleId={kind === 'VEHICLE_DOCUMENT' ? activeVehicle.id : undefined} label={have.has(kind) ? t('Upload a newer one') : t('Choose a file')} onDone={query.reload} />}
           </div>
         ))}
       </div>
-      <h3 className="mt-6 mb-2 font-bold">Uploaded</h3>
+      <h3 className="mt-6 mb-2 font-bold">{t('Uploaded')}</h3>
       <DocumentList documents={query.data ?? []} />
     </Panel>
   );
@@ -240,45 +279,59 @@ function DocumentsPanel() {
 
 /** A rider's vehicles: add, switch (capacity follows), remove, vehicle papers (item 32). */
 function VehiclesPanel() {
+  const t = useT();
+  const tr = (message) => message && t(message);
   const { refresh } = useAuth();
   const query = useApi(() => riderApi.vehicles(), []);
   const [form, setForm] = useState({ type: 'MOTORBIKE', registrationNumber: '', maxServings: '' });
+  const [errors, setErrors] = useState({});
   const [run, pending] = useAction();
   const reload = async () => { await query.reload(); await refresh(); };
+  const change = (patch) => { setForm((x) => ({ ...x, ...patch })); setErrors({}); };
   const add = (e) => {
     e.preventDefault();
+    const found = {};
+    if (form.registrationNumber.trim() && !isVehicleRegistration(form.registrationNumber)) found.registrationNumber = MESSAGES.vehicleRegistration;
+    if (String(form.maxServings).trim() !== '' && !isWhole(form.maxServings, 1, 500)) found.maxServings = t('A whole number from 1 to 500');
+    setErrors(found);
+    if (Object.keys(found).length) return;
     const body = { type: form.type, ...(form.registrationNumber.trim() ? { registrationNumber: form.registrationNumber.trim() } : {}), ...(form.maxServings ? { maxServings: Number(form.maxServings) } : {}) };
-    run(() => riderApi.addVehicle(body), { success: 'Vehicle added.', onDone: async () => { setForm({ type: 'MOTORBIKE', registrationNumber: '', maxServings: '' }); await reload(); } });
+    run(() => riderApi.addVehicle(body), {
+      success: t('Vehicle added.'),
+      onDone: async () => { setForm({ type: 'MOTORBIKE', registrationNumber: '', maxServings: '' }); await reload(); },
+      onError: (err) => { const fe = err.fieldErrors ?? {}; if (!fe.registrationNumber && !fe.maxServings) return false; setErrors(fe); return true; },
+    });
   };
   return (
     <Panel>
-      <h2 className="mb-4 text-xl font-bold">Vehicles</h2>
+      <h2 className="mb-4 text-xl font-bold">{t('Vehicles')}</h2>
       <ul className="divide-line mb-6 divide-y">
         {(query.data ?? []).map((v) => (
           <li key={v.id} className="py-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="font-semibold">{VEHICLE_LABEL[v.type]}{v.registrationNumber ? ` · ${v.registrationNumber}` : ''} · up to {v.maxServings} servings {v.isActive && <Status value="ACCEPTED" label="In use" />}</p>
+              <p className="font-semibold">{t(VEHICLE_LABEL[v.type])}{v.registrationNumber ? ` · ${v.registrationNumber}` : ''} · {t('up to {n} servings', { n: v.maxServings })} {v.isActive && <Status value="ACCEPTED" label={t('In use')} />}</p>
               <span className="flex gap-2">
-                {!v.isActive && <Button size="sm" variant="quiet" loading={pending === `a${v.id}`} onClick={() => run(() => riderApi.activateVehicle(v.id), { key: `a${v.id}`, success: 'You now ride with this vehicle.', onDone: reload })}>Use this one</Button>}
-                {!v.isActive && <Button size="sm" variant="danger" loading={pending === `r${v.id}`} onClick={() => run(() => riderApi.removeVehicle(v.id), { key: `r${v.id}`, success: 'Vehicle removed.', onDone: reload })}>Remove</Button>}
+                {!v.isActive && <Button size="sm" variant="quiet" loading={pending === `a${v.id}`} onClick={() => run(() => riderApi.activateVehicle(v.id), { key: `a${v.id}`, success: t('You now ride with this vehicle.'), onDone: reload })}>{t('Use this one')}</Button>}
+                {!v.isActive && <Button size="sm" variant="danger" loading={pending === `r${v.id}`} onClick={() => run(() => riderApi.removeVehicle(v.id), { key: `r${v.id}`, success: t('Vehicle removed.'), onDone: reload })}>{t('Remove')}</Button>}
               </span>
             </div>
-            <p className="text-ink-soft text-sm">Papers: {v.documents?.length ? `${v.documents.length} uploaded` : 'not uploaded'}</p>
-            <div className="mt-2"><DocumentUploader kind="VEHICLE_DOCUMENT" vehicleId={v.id} label="Registration papers" onDone={query.reload} /></div>
+            <p className="text-ink-soft text-sm">{t('Papers:')} {v.documents?.length ? t('{n} uploaded', { n: v.documents.length }) : t('not uploaded')}</p>
+            <div className="mt-2"><DocumentUploader kind="VEHICLE_DOCUMENT" vehicleId={v.id} label={t('Registration papers')} onDone={query.reload} /></div>
           </li>
         ))}
       </ul>
       <form onSubmit={add} noValidate className="grid gap-3 sm:grid-cols-4 sm:items-end">
-        <Field label="Add a vehicle"><Select value={form.type} onChange={(e) => setForm((x) => ({ ...x, type: e.target.value, maxServings: '' }))} options={VEHICLE_CHOICES.map((v) => [v, VEHICLE_LABEL[v]])} /></Field>
-        <Field label="Registration" optional><Input value={form.registrationNumber} onChange={(e) => setForm((x) => ({ ...x, registrationNumber: e.target.value }))} maxLength={20} /></Field>
-        <Field label="Carries" optional hint={`Default ${VEHICLE_CAPACITY[form.type]}`}><Input type="number" min={1} max={500} value={form.maxServings} onChange={(e) => setForm((x) => ({ ...x, maxServings: e.target.value }))} /></Field>
-        <Button type="submit" loading={pending === true}>Add vehicle</Button>
+        <Field label={t('Add a vehicle')}><Select value={form.type} onChange={(e) => change({ type: e.target.value, maxServings: '' })} options={VEHICLE_CHOICES.map((v) => [v, t(VEHICLE_LABEL[v])])} /></Field>
+        <Field label={t('Registration')} optional error={tr(errors.registrationNumber)}><Input value={form.registrationNumber} onChange={(e) => change({ registrationNumber: e.target.value })} maxLength={20} placeholder="LEB-1234" /></Field>
+        <Field label={t('Carries')} optional hint={t('Servings. Default {n}', { n: VEHICLE_CAPACITY[form.type] })} error={tr(errors.maxServings)}><Input type="number" min={1} max={500} step={1} inputMode="numeric" value={form.maxServings} onChange={(e) => change({ maxServings: e.target.value })} /></Field>
+        <Button type="submit" loading={pending === true}>{t('Add vehicle')}</Button>
       </form>
     </Panel>
   );
 }
 
 function PasswordForm() {
+  const t = useT();
   const { changePassword } = useAuth();
   const [f, setF] = useState({ current: '', next: '', confirm: '' });
   const [errors, setErrors] = useState({});
@@ -288,10 +341,10 @@ function PasswordForm() {
   const submit = (e) => {
     e.preventDefault();
     const found = {};
-    if (!f.current) found.current = 'Enter your current password';
-    if (f.next.length < 8 || !/[A-Za-z]/.test(f.next) || !/[0-9]/.test(f.next)) found.next = 'At least 8 characters, with a letter and a number';
-    else if (f.next === f.current) found.next = 'New password must be different';
-    if (f.confirm !== f.next) found.confirm = 'The passwords do not match';
+    if (!f.current) found.current = t('Enter your current password');
+    if (f.next.length < 8 || !/[A-Za-z]/.test(f.next) || !/[0-9]/.test(f.next)) found.next = t('At least 8 characters, with a letter and a number');
+    else if (f.next === f.current) found.next = t('New password must be different');
+    if (f.confirm !== f.next) found.confirm = t('The passwords do not match');
     setErrors(found);
     setError(null);
     if (Object.keys(found).length) return;
@@ -299,34 +352,36 @@ function PasswordForm() {
   };
   return (
     <Panel>
-      <h2 className="mb-1 text-xl font-bold">Password</h2>
-      <p className="mb-4 text-sm text-ink-soft">Changing it logs you out on your other devices.</p>
+      <h2 className="mb-1 text-xl font-bold">{t('Password')}</h2>
+      <p className="mb-4 text-sm text-ink-soft">{t('Changing it logs you out on your other devices.')}</p>
       <form onSubmit={submit} noValidate className="grid max-w-md gap-4">
         <FormError error={error} />
-        <Field label="Current password" error={errors.current}><PasswordInput autoComplete="current-password" {...bind('current')} /></Field>
-        <Field label="New password" error={errors.next}><PasswordInput autoComplete="new-password" {...bind('next')} /></Field>
-        <Field label="Confirm new password" error={errors.confirm}><PasswordInput autoComplete="new-password" {...bind('confirm')} /></Field>
-        <Button type="submit" loading={!!pending} className="justify-self-start">Change password</Button>
+        <Field label={t('Current password')} error={errors.current}><PasswordInput autoComplete="current-password" {...bind('current')} /></Field>
+        <Field label={t('New password')} error={errors.next}><PasswordInput autoComplete="new-password" {...bind('next')} /></Field>
+        <Field label={t('Confirm new password')} error={errors.confirm}><PasswordInput autoComplete="new-password" {...bind('confirm')} /></Field>
+        <Button type="submit" loading={!!pending} className="justify-self-start">{t('Change password')}</Button>
       </form>
     </Panel>
   );
 }
 
 export default function Profile() {
-  useTitle('Profile');
+  const t = useT();
+  useTitle(t('Profile'));
   const { user, signOut } = useAuth();
   const sections = [
-    ['account', 'Your account', 'Name and phone', UserRound],
-    user.organisation && ['organisation', 'Organisation', 'Address, contact and licence', Building2],
-    user.volunteerProfile && ['rider', 'Rider details', 'Licence, hours and area', Bike],
-    user.volunteerProfile && ['vehicles', 'Vehicles', 'Your vehicles and papers', Car],
-    user.role !== 'ADMIN' && user.role !== 'NGO' && ['documents', 'Documents', user.role === 'VOLUNTEER' ? 'CNIC, face photo, licence' : 'Certificate and owner CNIC', FileText],
-    ['password', 'Password', 'Change your password', KeyRound],
+    ['account', t('Your account'), t('Name and phone'), UserRound],
+    user.organisation && ['organisation', t('Organisation'), t('Address, contact and licence'), Building2],
+    user.volunteerProfile && ['rider', t('Rider details'), t('Licence, hours and area'), Bike],
+    user.volunteerProfile && ['vehicles', t('Vehicles'), t('Your vehicles and papers'), Car],
+    user.role !== 'ADMIN' && user.role !== 'NGO' && ['documents', t('Documents'), user.role === 'VOLUNTEER' ? t('CNIC, face photo, licence') : t('Certificate and owner CNIC'), FileText],
+    ['password', t('Password'), t('Change your password'), KeyRound],
   ].filter(Boolean);
-  const [section, setSection] = useState(() => new URLSearchParams(window.location.search).get('section') ?? 'account');
+  const [searchParams] = useSearchParams();
+  const [section, setSection] = useState(() => searchParams.get('section') ?? 'account');
   return (
     <>
-      <PageHeader title="Profile" description={user.organisation ? 'Your account and organisation details.' : 'Your account details.'} />
+      <PageHeader icon={UserRound} title={t('Profile')} description={user.organisation ? t('Your account and organisation details.') : t('Your account details.')} />
       <VerificationNotice />
       <div className="@container">
         <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-5 @3xl:grid-cols-[15rem_minmax(0,1fr)]">
@@ -335,7 +390,7 @@ export default function Profile() {
               <Avatar name={user.name} />
               <div className="min-w-0"><p className="truncate text-sm font-bold">{user.name}</p><p className="text-ink-soft truncate text-[0.78rem]">{user.email}</p></div>
             </div>
-            <div role="group" aria-label="Profile sections" className="flex gap-1 overflow-x-auto @3xl:flex-col">
+            <div role="group" aria-label={t('Profile sections')} className="flex gap-1 overflow-x-auto @3xl:flex-col">
               {sections.map(([id, label, hint, Icon]) => (
                 <button key={id} type="button" aria-pressed={section === id} onClick={() => setSection(id)}
                   className={cx('flex shrink-0 cursor-pointer items-center gap-3 rounded-2xl px-3 py-2.5 text-left', section === id ? 'bg-green-soft text-green-deep' : 'hover:bg-sand')}>
@@ -356,7 +411,7 @@ export default function Profile() {
           </div>
         </div>
       </div>
-      {user.role === 'VOLUNTEER' && <Button variant="quiet" onClick={signOut} className="mt-5 w-full md:hidden">Log out</Button>}
+      {user.role === 'VOLUNTEER' && <Button variant="quiet" onClick={signOut} className="mt-5 w-full md:hidden">{t('Log out')}</Button>}
     </>
   );
 }

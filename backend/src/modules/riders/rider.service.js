@@ -28,7 +28,7 @@ import { getNumber } from '../../lib/config.js';
 import { orgCanAct } from '../../lib/access.js';
 import { pkDateLabel } from '../../lib/time.js';
 import { badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
-import { SLOT_STATUSES, refreshRiderApproval, warningLevel, RIDER_ORG_TYPE, DEFAULT_CAPACITY, VEHICLES } from '../../lib/riders.js';
+import { SLOT_STATUSES, cnicDisplay, capacityProblem, refreshRiderApproval, warningLevel, RIDER_ORG_TYPE, DEFAULT_CAPACITY, VEHICLES } from '../../lib/riders.js';
 import { RIDER_REJECTION_REASONS, reasonText } from '../../lib/reasons.js';
 import { fareTable } from '../../lib/fares.js';
 import { documentsOf } from '../documents/document.service.js';
@@ -168,7 +168,8 @@ export async function organisationRiders(user, { status } = {}) {
   const organisationId = ngoOf(user);
   const rows = await prisma.riderMembership.findMany({
     where: { organisationId, ...(status ? { status: { in: status.split(',') } } : {}) },
-    include: { volunteer: { include: { user: { select: { id: true, name: true, email: true, phone: true } }, vehicles: true } } },
+    // The NGO checks the rider in person, so it sees the full CNIC (decided 2026-12-20)
+    include: { volunteer: { omit: { cnicEncrypted: false }, include: { user: { select: { id: true, name: true, email: true, phone: true } }, vehicles: true } } },
     orderBy: [{ status: 'asc' }, { appliedAt: 'desc' }],
   });
   const records = new Map((await riderRecords(rows.map((r) => r.volunteer))).map((r) => [r.volunteerId, r]));
@@ -190,6 +191,7 @@ export async function organisationRiders(user, { status } = {}) {
         email: v.user.email,
         phone: v.user.phone,
         cnicLast4: v.cnicLast4,
+        cnic: cnicDisplay(v.cnicEncrypted, v.cnicLast4),
         drivingLicenceNumber: v.drivingLicenceNumber,
         adminCheck: v.adminCheckStatus,
         vehicleType: v.vehicleType,
@@ -425,6 +427,13 @@ export async function addVehicle(user, { type, registrationNumber, maxServings }
   if (!VEHICLES.includes(type)) throw badRequest('Choose motorbike, car or pickup');
   const count = await prisma.riderVehicle.count({ where: { volunteerId: profile.id } });
   if (count >= 5) throw conflict('You can register at most 5 vehicles');
+  const tooMuch = capacityProblem(type, maxServings);
+  if (tooMuch) throw badRequest(tooMuch);
+  // One number plate, one vehicle: not twice for this rider, nor already another rider's
+  if (registrationNumber) {
+    const taken = await prisma.riderVehicle.findFirst({ where: { registrationNumber } });
+    if (taken) throw conflict(taken.volunteerId === profile.id ? 'You have already added this vehicle' : 'This registration number belongs to another rider\'s vehicle');
+  }
   return prisma.$transaction(async (tx) => {
     const active = count === 0 || !(await tx.riderVehicle.count({ where: { volunteerId: profile.id, isActive: true } }));
     const v = await tx.riderVehicle.create({ data: { volunteerId: profile.id, type, registrationNumber: registrationNumber ?? null, maxServings: maxServings ?? DEFAULT_CAPACITY[type], isActive: active } });
@@ -518,7 +527,7 @@ export async function markPaid(user, taskIds) {
   const byRider = new Map();
   for (const t of toPay) byRider.set(t.volunteer?.userId, (byRider.get(t.volunteer?.userId) ?? 0) + t.fareRs);
   for (const [userId, rs] of byRider) {
-    if (userId) await notifyUsers(prisma, [userId], { type: 'RIDER_PAID', message: `${user.organisation.name} marked Rs ${rs} as paid for ${toPay.filter((t) => t.volunteer?.userId === userId).length} ride(s).`, link: '/rider/record' });
+    if (userId) await notifyUsers(prisma, [userId], { type: 'RIDER_PAID', message: `${user.organisation.name} marked Rs ${rs} as paid for ${toPay.filter((t) => t.volunteer?.userId === userId).length} ride(s).`, link: '/rider/earnings' });
   }
   return { paid: toPay.length, totalRs: toPay.reduce((s, t) => s + t.fareRs, 0) };
 }

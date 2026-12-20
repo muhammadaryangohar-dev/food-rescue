@@ -180,6 +180,7 @@ enum ExceptionKind {
   GOOD_WEATHER
   BAD_WEATHER
   LOCAL_EVENT // e.g. a match or a concert nearby
+  RAMADAN // built in; restaurants may also record it
   OTHER
 }
 
@@ -253,6 +254,8 @@ model Organisation {
   contactEmail       String?            @map("contact_email")
   description        String? // NGO only: what they collect and who they serve
   showInDirectory    Boolean            @default(false) @map("show_in_directory") // NGO only
+  // Restaurants and marquees on the public Partners page (opt-in, 2026-12-20); NGOs use showInDirectory
+  partnerListed      Boolean            @default(false) @map("partner_listed")
   verificationStatus VerificationStatus @default(PENDING) @map("verification_status")
   createdAt          DateTime           @default(now()) @map("created_at")
   // Donor business: Islamabad (Islamabad Food Authority) or Rawalpindi (Punjab Food Authority)
@@ -261,6 +264,7 @@ model Organisation {
   ownerName          String?            @map("owner_name")
   ownerCnicHash      String?            @map("owner_cnic_hash")
   ownerCnicLast4     String?            @map("owner_cnic_last4")
+  ownerCnicEncrypted String?            @map("owner_cnic_encrypted")
   // Admin decisions: a reason code (see lib/reasons.js) and a note when rejected
   rejectionCode      String?            @map("rejection_code")
   rejectionNote      String?            @map("rejection_note")
@@ -280,6 +284,7 @@ model Organisation {
   documents        Document[]
   cancellations    RiderCancellation[]
   exceptions       DemandException[]
+  bookings         Booking[]
 
   @@unique([licenceAuthority, licenceNumber])
   @@index([type, verificationStatus])
@@ -300,6 +305,8 @@ model VolunteerProfile {
   // Only a keyed fingerprint of the CNIC is stored (one person = one account) plus its last 4 digits
   cnicHash              String?            @unique @map("cnic_hash")
   cnicLast4             String?            @map("cnic_last4")
+  // Full CNIC, AES-256-GCM encrypted (lib/riders.js); never returned unless asked for
+  cnicEncrypted         String?            @map("cnic_encrypted")
   vehicleType           VehicleType?       @map("vehicle_type")
   maxServings           Int?               @map("max_servings") // most servings the vehicle can carry; null = no limit
   emergencyContactName  String?            @map("emergency_contact_name")
@@ -399,21 +406,21 @@ model RiderCancellation {
 // A rider's application to / membership of an NGO (before 2026-12-13 also restaurants and
 // marquees; those older memberships are kept as history but no longer count).
 model RiderMembership {
-  id             Int              @id @default(autoincrement())
-  volunteerId    Int              @map("volunteer_id")
-  organisationId Int              @map("organisation_id")
-  status         MembershipStatus @default(PENDING)
-  riderNote      String?          @map("rider_note")
-  decisionReason String?          @map("decision_reason")
-  cnicCheckedAt  DateTime?        @map("cnic_checked_at")
-  decidedById    Int?             @map("decided_by_id")
-  appliedAt      DateTime         @default(now()) @map("applied_at")
-  decidedAt      DateTime?        @map("decided_at")
-  cooldownUntil  DateTime?        @map("cooldown_until") // after a rejection or removal: no new application before this
-  updatedAt      DateTime         @updatedAt @map("updated_at")
+  id              Int              @id @default(autoincrement())
+  volunteerId     Int              @map("volunteer_id")
+  organisationId  Int              @map("organisation_id")
+  status          MembershipStatus @default(PENDING)
+  riderNote       String?          @map("rider_note")
+  decisionReason  String?          @map("decision_reason")
+  cnicCheckedAt   DateTime?        @map("cnic_checked_at")
+  decidedById     Int?             @map("decided_by_id")
+  appliedAt       DateTime         @default(now()) @map("applied_at")
+  decidedAt       DateTime?        @map("decided_at")
+  cooldownUntil   DateTime?        @map("cooldown_until") // after a rejection or removal: no new application before this
+  updatedAt       DateTime         @updatedAt @map("updated_at")
   // The NGO accepted responsibility for the rider when approving (terms)
-  termsAcceptedAt DateTime?       @map("terms_accepted_at")
-  reasonCode      String?         @map("reason_code")
+  termsAcceptedAt DateTime?        @map("terms_accepted_at")
+  reasonCode      String?          @map("reason_code")
 
   volunteer    VolunteerProfile @relation(fields: [volunteerId], references: [id], onDelete: Cascade)
   organisation Organisation     @relation(fields: [organisationId], references: [id], onDelete: Cascade)
@@ -483,18 +490,23 @@ model FoodItem {
 }
 
 model DailyFoodRecord {
-  id            Int      @id @default(autoincrement())
-  foodItemId    Int      @map("food_item_id")
-  date          DateTime @db.Date
-  planned       Int
-  forecastShown Int?     @map("forecast_shown")
-  prepared      Int?
-  sold          Int?
-  wasted        Int?
-  wasteReason   String?  @map("waste_reason")
-  soldOut       Boolean  @default(false) @map("sold_out")
+  id                Int      @id @default(autoincrement())
+  foodItemId        Int      @map("food_item_id")
+  date              DateTime @db.Date
+  planned           Int
+  forecastShown     Int?     @map("forecast_shown")
+  prepared          Int?
+  sold              Int?
+  wasted            Int?
+  wasteReason       String?  @map("waste_reason")
+  soldOut           Boolean  @default(false) @map("sold_out")
+  // Customers turned away after selling out (optional): sold + missed = the real demand
+  missedDemand      Int?     @map("missed_demand")
+  // The forecast shown was only an estimate (new dish, short history): no prevention credit
+  forecastEstimated Boolean  @default(false) @map("forecast_estimated")
 
-  foodItem FoodItem @relation(fields: [foodItemId], references: [id], onDelete: Cascade)
+  foodItem     FoodItem     @relation(fields: [foodItemId], references: [id], onDelete: Cascade)
+  extraBatches ExtraBatch[]
 
   @@unique([foodItemId, date])
   @@map("daily_food_records")
@@ -778,6 +790,40 @@ model Notification {
 
 // A day with unusual demand. organisationId null = every restaurant (e.g. Father's Day).
 // The forecast learns each kind's effect from past occurrences (see forecast.js).
+/// More cooked on the day than planned (the plan itself stays locked), with the reason.
+model ExtraBatch {
+  id          Int      @id @default(autoincrement())
+  recordId    Int      @map("record_id")
+  servings    Int
+  reasonCode  String   @map("reason_code")
+  note        String?
+  createdById Int?     @map("created_by_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  record DailyFoodRecord @relation(fields: [recordId], references: [id], onDelete: Cascade)
+
+  @@index([recordId])
+  @@map("extra_batches")
+}
+
+/// A known group (party, office lunch) for a day: added on top of the walk-in forecast.
+model Booking {
+  id             Int      @id @default(autoincrement())
+  organisationId Int      @map("organisation_id")
+  date           DateTime @db.Date
+  guests         Int
+  label          String
+  /// [{ foodItemId, servings }]; empty = the guests are spread over the menu by usual sales
+  items          Json?
+  createdById    Int?     @map("created_by_id")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  organisation Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+
+  @@index([organisationId, date])
+  @@map("bookings")
+}
+
 model DemandException {
   id             Int           @id @default(autoincrement())
   organisationId Int?          @map("organisation_id")

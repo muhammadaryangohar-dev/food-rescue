@@ -8,7 +8,7 @@ import { CONFIG_DEFAULTS } from '../../config/defaults.js';
 import { badRequest, notFound } from '../../lib/errors.js';
 import { publicUser, licenceExpired, cityOfArea, AUTHORITY_FOR_CITY } from '../../lib/access.js';
 import { ORG_REJECTION_REASONS, RIDER_REJECTION_REASONS, reasonText, isFinalReason } from '../../lib/reasons.js';
-import { refreshRiderApproval } from '../../lib/riders.js';
+import { cnicDisplay, refreshRiderApproval } from '../../lib/riders.js';
 import { latestByKind } from '../documents/document.service.js';
 import { releaseBlockedRiderTasks } from '../rescue/rescue.service.js';
 import { createAllocation } from '../allocations/allocation.service.js';
@@ -48,10 +48,11 @@ const USER_PICK = { select: { id: true, name: true, email: true, phone: true } }
 // Newest first (item 7). Donor businesses come with their licence status and documents.
 export async function pendingVerifications(status = 'PENDING') {
   const [organisations, volunteers] = await Promise.all([
-    prisma.organisation.findMany({ where: { verificationStatus: status }, include: { users: USER_PICK }, orderBy: { createdAt: 'desc' } }),
+    prisma.organisation.findMany({ where: { verificationStatus: status }, include: { users: USER_PICK }, omit: { ownerCnicEncrypted: false }, orderBy: { createdAt: 'desc' } }),
     // Riders: the admin's own check comes first; NGO approvals follow (see riders module)
     prisma.volunteerProfile.findMany({
       where: { adminCheckStatus: status },
+      omit: { cnicEncrypted: false },
       include: { user: { select: { id: true, name: true, email: true, phone: true, createdAt: true } }, vehicles: true, memberships: { include: { organisation: { select: { id: true, name: true, type: true } } } } },
       orderBy: { user: { createdAt: 'desc' } },
     }),
@@ -70,7 +71,8 @@ export async function pendingVerifications(status = 'PENDING') {
   const byRider = group(riderDocs, 'volunteerId');
   return {
     organisations: organisations.map((o) => {
-      const { ownerCnicHash, ...safe } = o;
+      const { ownerCnicHash, ownerCnicEncrypted, ...rest } = o;
+      const safe = { ...rest, ownerCnic: cnicDisplay(ownerCnicEncrypted, o.ownerCnicLast4) };
       const docs = latestByKind(byOrg.get(o.id) ?? []);
       return o.type === 'NGO' ? safe : { ...safe, licenceExpired: licenceExpired(o), licence: licenceStatus(o, docs), documents: Object.values(docs) };
     }),
@@ -82,11 +84,14 @@ const DOC_META = { id: true, kind: true, organisationId: true, volunteerId: true
 
 /** A rider as the admin sees them for the first check (item 10): what is there and what is missing. */
 function riderCheckView(v, docs) {
-  const { cnicHash, ...safe } = v;
+  const { cnicHash, cnicEncrypted, ...rest } = v;
+  // The full CNIC for the admin; older accounts show "ends in 1234" until the rider re-enters it
+  const safe = { ...rest, cnic: cnicDisplay(cnicEncrypted, v.cnicLast4), cnicFull: !!cnicEncrypted };
   const latest = latestByKind(docs);
   const missing = [];
   if (!v.cnicLast4) missing.push('CNIC');
   if (!v.drivingLicenceNumber) missing.push('DRIVING_LICENCE_NUMBER');
+  if (!v.emergencyContactName || !v.emergencyContactPhone) missing.push('EMERGENCY_CONTACT');
   for (const kind of ['RIDER_CNIC', 'RIDER_FACE', 'DRIVING_LICENCE']) if (!latest[kind]) missing.push(kind);
   if (!docs.some((d) => d.kind === 'VEHICLE_DOCUMENT')) missing.push('VEHICLE_DOCUMENT');
   return { ...safe, documents: Object.values(latest).concat(docs.filter((d) => d.kind === 'VEHICLE_DOCUMENT' && latest.VEHICLE_DOCUMENT?.id !== d.id)), missing };
@@ -94,17 +99,18 @@ function riderCheckView(v, docs) {
 
 /** One organisation with everything the admin needs (popup, item 12). */
 export async function organisationDetails(id) {
-  const o = await prisma.organisation.findUnique({ where: { id }, include: { users: USER_PICK } });
+  const o = await prisma.organisation.findUnique({ where: { id }, include: { users: USER_PICK }, omit: { ownerCnicEncrypted: false } });
   if (!o) throw notFound('Organisation');
   const docs = await prisma.document.findMany({ where: { organisationId: id }, select: DOC_META, orderBy: { createdAt: 'desc' } });
-  const { ownerCnicHash, ...safe } = o;
-  return { ...safe, licence: licenceStatus(o, latestByKind(docs)), documents: docs };
+  const { ownerCnicHash, ownerCnicEncrypted, ...safe } = o;
+  return { ...safe, ownerCnic: cnicDisplay(ownerCnicEncrypted, o.ownerCnicLast4), licence: licenceStatus(o, latestByKind(docs)), documents: docs };
 }
 
 /** One rider with documents, vehicles and NGO applications (popup, item 8). */
 export async function volunteerDetails(id) {
   const v = await prisma.volunteerProfile.findUnique({
     where: { id },
+    omit: { cnicEncrypted: false },
     include: { user: { select: { id: true, name: true, email: true, phone: true, createdAt: true, active: true } }, vehicles: true, memberships: { include: { organisation: { select: { id: true, name: true, type: true } } }, orderBy: { appliedAt: 'desc' } } },
   });
   if (!v) throw notFound('Rider');
@@ -122,6 +128,7 @@ const VERIFY_MESSAGE = { VERIFIED: 'has been verified. You can now use FoodRescu
 export async function setOrganisationVerification(id, { status, reasonCode, note } = {}) {
   const current = await prisma.organisation.findUnique({ where: { id } });
   if (!current) throw notFound('Organisation');
+  if (status === 'VERIFIED' && current.blockedAt) throw badRequest(`${current.name} is blocked. Unblock it first, then approve it.`);
   if (status === 'VERIFIED' && current.type !== 'NGO') {
     // Only licensed businesses donate: an expired licence cannot be approved
     if (licenceExpired(current)) {
@@ -165,6 +172,9 @@ export async function updateOrganisationLicence(id, data) {
   const current = await prisma.organisation.findUnique({ where: { id } });
   if (!current) throw notFound('Organisation');
   if (current.type === 'NGO') throw badRequest('NGOs have no food licence');
+  if (data.licenceExpiresOn && data.licenceExpiresOn < new Date(new Date().toISOString().slice(0, 10))) {
+    throw badRequest('This expiry date is in the past: the business needs a renewed licence');
+  }
   if (data.licenceNumber) {
     const taken = await prisma.organisation.findFirst({ where: { licenceAuthority: data.licenceAuthority ?? current.licenceAuthority, licenceNumber: data.licenceNumber, id: { not: id } }, select: { name: true } });
     if (taken) throw badRequest(`This licence number is already registered to ${taken.name}`);
@@ -201,8 +211,16 @@ export async function setOrganisationBlocked(user, id, { blocked, reason }) {
 export async function setVolunteerApproval(id, status, { resetNoShows = false, reasonCode, note } = {}) {
   const current = await prisma.volunteerProfile.findUnique({ where: { id } });
   if (!current) throw notFound('Rider');
-  if (status === 'VERIFIED' && !current.drivingLicenceNumber) {
-    throw badRequest('This rider has not given a driving licence number yet, so the check cannot pass');
+  // Already approved and only clearing the no-show count: the documents were checked then
+  if (status === 'VERIFIED' && !(current.adminCheckStatus === 'VERIFIED' && resetNoShows)) {
+    // One approval by the admin, and only with everything checked: CNIC, licence number,
+    // emergency contact and the CNIC picture, face photo, licence picture and vehicle papers
+    const docs = await prisma.document.findMany({ where: { volunteerId: id }, select: DOC_META });
+    const { missing } = riderCheckView(current, docs);
+    if (missing.length) {
+      const label = { CNIC: 'CNIC number', DRIVING_LICENCE_NUMBER: 'driving licence number', EMERGENCY_CONTACT: 'emergency contact', RIDER_CNIC: 'CNIC picture', RIDER_FACE: 'face photo', DRIVING_LICENCE: 'driving licence picture', VEHICLE_DOCUMENT: 'vehicle papers' };
+      throw badRequest(`This rider cannot be approved yet. Missing: ${missing.map((m) => label[m] ?? m).join(', ')}.`, { code: 'DOCUMENTS_MISSING', missing });
+    }
   }
   let reason = null;
   if (status === 'REJECTED') {
@@ -280,9 +298,21 @@ export async function getConfigView() {
   }));
 }
 
+// Allowed range of each setting (whole numbers). A speed of 0 would make every travel time
+// infinite and block all listings; 0 wrong codes would lock every handover.
+const CONFIG_RANGE = (key) => {
+  if (key.startsWith('WEIGHT_')) return [0, 100];
+  if (key === 'RIDER_LOW_RATING') return [1, 5];
+  if (key === 'AVERAGE_SPEED_KMH') return [1, 120];
+  if (['RIDER_PRIORITY_MINUTES', 'RIDER_FREE_CANCEL_MINUTES', 'HANDOVER_BUFFER_MINUTES', 'RIDER_LATE_UNCLAIM_MINUTES'].includes(key)) return [0, 10000];
+  return [1, 100000];
+};
+
 export async function setConfig(admin, key, value) {
-  if (CONFIG_DEFAULTS[key] && Number.isNaN(Number(value))) throw badRequest(`${key} must be a number`);
-  if (CONFIG_DEFAULTS[key] && Number(value) < 0) throw badRequest(`${key} cannot be negative`);
+  if (!CONFIG_DEFAULTS[key]) throw badRequest(`${key} is not a setting`);
+  if (value === '' || value === null || value === undefined || !Number.isInteger(Number(value))) throw badRequest(`${key} must be a whole number`);
+  const [min, max] = CONFIG_RANGE(key);
+  if (Number(value) < min || Number(value) > max) throw badRequest(`${key} must be between ${min} and ${max}`);
   const row = await prisma.systemConfig.upsert({
     where: { key },
     update: { value: String(value), updatedById: admin.id },

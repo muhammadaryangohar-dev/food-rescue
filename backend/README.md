@@ -45,6 +45,8 @@ The tests delete and recreate data, so they never touch Neon.
 | `matching` | Member 2: the matching engine's hard rules, scoring, pooling and greedy loop (see `docs/api/member2.md`) |
 | `riders` | Food Riders: sign-up checks (CNIC fingerprint, one account per CNIC), applications to max 3 organisations, organisation approval with CNIC check, cooldown and expiry, on duty, vehicle capacity, active-task limit, 15-minute priority, per-organisation suspension, admin block, late release and warning steps, ratings both ways, records and badges, database CHECK rules |
 | `dec13-extras` | the extras of 2026-12-13: the code-key fingerprint in `/api/health`, the rider's face photo and code status for the restaurant, an admin block freeing claimed tasks, trips split by distance and paid once, the admin reminder for waiting riders, live locations cleared, the map warm-up, the task map route (`/tasks/:id/route`) |
+| `prevention-edge` | the forecast when customers change: growth trend, sold-out days and turned-away customers, unusual days, shortage warnings, extra batches, bookings, new-dish estimates without prevention credit, Ramadan, the cap on special-day increases |
+| `validation-edges` | the validation sweep of 2026-12-20: impossible dates, unknown filters, settings ranges, request lead time, event dates, map points outside the twin cities, pickups of nothing, fake files, unknown reason codes, duplicate plates, vehicle capacity |
 | `member2-modules` | Member 2: restaurant forecast and prevention, events and leftovers (marquees have no Prevented counter), impact and fairness |
 
 ## Folder map
@@ -90,7 +92,7 @@ The API contract is in [docs/api/README.md](../docs/api/README.md). Diagrams are
 11. **Handover codes on arrival:** codes are made only when the collector presses "I have arrived" (pickup code shown to the collector, 5 min; delivery code shown to the NGO, 10 min), so a code is never sitting around unused. Both sides confirm counts; differences need reasons; shortfalls are flagged.
 12. **Real distances without blocking:** OpenStreetMap results are cached in `route_cache` and fetched only outside the allocation lock (before matching, listing creation and delivery); inside the lock the engine reads the cache and falls back to the straight line. Turned off in tests. Before a demo, `npm run maps:warm` (or the admin Demo tools button) fills the cache.
 13. **Events and categories:** marquees use their own event categories and menus by event type; categories with the same `matchGroup` fill each other's requests.
-14. **Demand prediction:** Member 2's weekday forecast stays the base; exception days, weekday/weekend, season and a bakery rule adjust it (`src/modules/food-prevention/demand.js`).
+14. **Demand prediction:** Member 2's weekday forecast stays the base; exception days, weekday/weekend, season and a bakery rule adjust it (`src/modules/food-prevention/demand.js`). Since 2026-12-20 also growth trend, sold-out demand, unusual days, bookings, extra batches, new-dish estimates and Ramadan; estimates earn no prevention credit, and extra batches never change a locked plan.
 10. **Auditability:** every status change writes a `status_history` row, with a null actor when the system made the change. `GET /api/allocations/:id/timeline` shows the full story.
 
 ## Member 2 modules (done)

@@ -18,11 +18,16 @@ const app = createApp();
 const login = async (email) => (await request(app).post('/api/auth/login').send({ email, password: 'Password123' })).body.token;
 const auth = (token) => ({ Authorization: `Bearer ${token}` });
 
-const listingFor = async (email, { quantity = 40, safeHours = 4, deadlineHours = 3, categoryId = 1 } = {}) =>
-  createListing(await user(email), {
+// A valid listing, then aged to the times a test needs (the API refuses to create food that is
+// already close to its safe time)
+const listingFor = async (email, { quantity = 40, safeHours = 5.25, deadlineHours = 2, categoryId = 1 } = {}) => {
+  const listing = await createListing(await user(email), {
     categoryId, description: 'Test food', confirmedQuantity: quantity,
-    preparedAt: new Date(Date.now() - 30 * 60_000), safeUntil: inHours(safeHours), collectionDeadline: inHours(deadlineHours), safetyConfirmed: true,
+    preparedAt: new Date(Date.now() - 30 * 60_000), safeUntil: inHours(5.25), collectionDeadline: inHours(2), safetyConfirmed: true,
   });
+  if (safeHours === 5.25 && deadlineHours === 2) return listing;
+  return prisma.surplusListing.update({ where: { id: listing.id }, data: { safeUntil: inHours(safeHours), collectionDeadline: inHours(deadlineHours) } });
+};
 
 // A rider takes a pooled trip only with no other active task, so earlier tests' claims are released first
 async function releaseActive(email) {
@@ -69,7 +74,7 @@ describe('fix: licence expiry uses Pakistan time', () => {
 describe('near-expiry alert', () => {
   it('alerts nearby NGOs once when unallocated food is close to its safe-until time', async () => {
     const listing = await listingFor('restaurant@foodrescue.test', { quantity: 30, safeHours: 1.5, deadlineHours: 1 }); // Savour Foods, Blue Area
-    expect(listing.nearExpiry).toBe(true);
+    expect(new Date(listing.safeUntil) - Date.now()).toBeLessThan(2 * 3_600_000); // within the near-expiry window
 
     const before = await notices('ngo@foodrescue.test', 'NEAR_EXPIRY'); // Rizq, F-8: a few km away
     const first = await runSweep();

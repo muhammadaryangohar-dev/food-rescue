@@ -12,6 +12,16 @@ export const VEHICLES = ['MOTORBIKE', 'CAR', 'PICKUP'];
 // Used when a rider does not say how much they can carry
 export const DEFAULT_CAPACITY = { BICYCLE: 20, MOTORBIKE: 40, RICKSHAW: 120, CAR: 150, PICKUP: 300 };
 
+// The most a vehicle can believably carry (servings). A motorbike box holds a few dozen meals;
+// cars and pickups stay within the general limit of 500.
+export const MAX_CAPACITY = { MOTORBIKE: 80, CAR: 500, PICKUP: 500 };
+/** Plain-language error text, or null when the capacity fits the vehicle. */
+export function capacityProblem(type, maxServings) {
+  if (!type || maxServings == null) return null;
+  const max = MAX_CAPACITY[type];
+  return max && maxServings > max ? `A ${type.toLowerCase()} can carry at most ${max} servings` : null;
+}
+
 // Since 2026-12-13 riders work for NGOs only; older memberships of restaurants and
 // marquees are kept as history but no longer count anywhere.
 export const RIDER_ORG_TYPE = 'NGO';
@@ -35,6 +45,37 @@ export function normaliseCnic(input) {
 export function cnicFingerprint(digits) {
   return crypto.createHmac('sha256', env.OTP_SECRET).update(`cnic:${digits}`).digest('hex');
 }
+
+// ---- Full CNIC, encrypted (decided 2026-12-20): the admin and the rider's NGOs see the whole
+// number. It is stored with AES-256-GCM, so a database copy alone does not reveal it. The key
+// comes from CNIC_SECRET, or else the shared OTP_SECRET (every laptop must use the same one).
+const cnicKey = () => crypto.createHash('sha256').update(`foodrescue-cnic-key:${process.env.CNIC_SECRET || env.OTP_SECRET}`).digest();
+
+/** "v1:iv:tag:data" (base64) for 13 CNIC digits. */
+export function encryptCnic(digits) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', cnicKey(), iv);
+  const data = Buffer.concat([cipher.update(String(digits), 'utf8'), cipher.final()]);
+  return ['v1', iv.toString('base64'), cipher.getAuthTag().toString('base64'), data.toString('base64')].join(':');
+}
+
+/** 12345-1234567-1, or null when missing or made with another key. */
+export function decryptCnic(value) {
+  if (!value) return null;
+  try {
+    const [v, iv, tag, data] = value.split(':');
+    if (v !== 'v1') return null;
+    const decipher = crypto.createDecipheriv('aes-256-gcm', cnicKey(), Buffer.from(iv, 'base64'));
+    decipher.setAuthTag(Buffer.from(tag, 'base64'));
+    const d = Buffer.concat([decipher.update(Buffer.from(data, 'base64')), decipher.final()]).toString('utf8');
+    return /^\d{13}$/.test(d) ? `${d.slice(0, 5)}-${d.slice(5, 12)}-${d.slice(12)}` : null;
+  } catch {
+    return null;
+  }
+}
+
+/** What to show: the full CNIC, or "ends in 1234" for older accounts. */
+export const cnicDisplay = (encrypted, last4) => decryptCnic(encrypted) ?? (last4 ? `ends in ${last4}` : null);
 
 // ---------------------------------------------------------------- hours and place
 

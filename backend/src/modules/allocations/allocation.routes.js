@@ -5,12 +5,15 @@ import { validate } from '../../middleware/validate.js';
 import * as service from './allocation.service.js';
 import * as query from './allocation.query.js';
 
+import { statusList } from '../../lib/validators.js';
+
 const router = Router();
 router.use(authenticate);
 
 const idParams = z.object({ id: z.coerce.number().int().positive() });
 const listQuery = z.object({
-  status: z.string().regex(/^[A-Z_,]+$/).optional(), // e.g. PROPOSED or PROPOSED,ACCEPTED
+  // e.g. PROPOSED or PROPOSED,ACCEPTED; an unknown status is a 400, not a server error
+  status: statusList(['PROPOSED', 'ACCEPTED', 'PICKED_UP', 'DELIVERED', 'REJECTED', 'EXPIRED', 'CANCELLED', 'FAILED']).optional(),
   requestId: z.coerce.number().int().positive().optional(),
   listingId: z.coerce.number().int().positive().optional(),
 });

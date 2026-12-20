@@ -11,7 +11,7 @@
 import { prisma, TX_OPTIONS } from '../../lib/prisma.js';
 import { recordTransition, ENTITY } from '../../lib/history.js';
 import { badRequest, conflict, forbidden, notFound } from '../../lib/errors.js';
-import { createListingTx, collectionGap, warmNgoRoutes } from '../listings/listing.service.js';
+import { createListingTx, collectionGap, warmNgoRoutes, timeWindows } from '../listings/listing.service.js';
 import { suggestedMenu, EVENT_TYPES } from './menus.js';
 import { triggerMatching } from '../matching/matching.trigger.js';
 
@@ -117,6 +117,9 @@ export async function updateEvent(user, id, { plans, ...data }) {
   const event = await prisma.$transaction(async (tx) => {
     const e = await loadOwn(tx, user, id);
     if (e.status !== 'PLANNED') throw conflict('Only a planned event can be edited');
+    if (data.date && data.date.getTime() !== new Date(e.date).getTime() && data.date < new Date(Date.now() - 12 * 3_600_000)) {
+      throw badRequest('The event date cannot be moved into the past');
+    }
     if (plans) {
       await checkPlans(tx, e.organisationId, plans);
       await tx.eventFoodPlan.deleteMany({ where: { eventId: id } });
@@ -181,6 +184,9 @@ export async function confirmLeftovers(user, id, { leftovers, safetyConfirmed })
     const total = leftovers.reduce((t, l) => t + l.quantity, 0);
     const planned = eventEstimate(e).plannedServings;
     if (planned > 0 && total > planned) throw badRequest(`Leftovers (${total} servings) cannot be more than the ${planned} servings planned`);
+    // Without a food plan, the guests booked set the limit
+    const booked = Math.ceil(e.expectedGuests * (e.servingsPerGuest ?? 1));
+    if (planned === 0 && total > booked) throw badRequest(`Leftovers (${total} servings) cannot be more than the ${booked} servings booked for ${e.expectedGuests} guests`);
 
     const org = await tx.organisation.findUnique({ where: { id: e.organisationId } });
 
@@ -191,10 +197,10 @@ export async function confirmLeftovers(user, id, { leftovers, safetyConfirmed })
       const preparedAt = item.preparedAt ?? (e.date < now ? e.date : now);
       const safeUntil = item.safeUntil ?? new Date(preparedAt.getTime() + category.defaultSafeHours * HOUR);
       if (safeUntil <= now) throw badRequest(`${category.name} prepared at the event is no longer safe to donate`);
-      // Default Collect by: early enough to reach the nearest NGO before the food stops being
-      // safe (travel + handover buffer, at least 1 hour), but not in the past
+      // Default Collect by: early enough to reach the nearest NGO and still leave 2 hours to
+      // serve (travel + handover buffer, at least 2 hours), but not in the past
       const gap = await collectionGap(tx, org);
-      const gapMs = Math.max(HOUR, gap.minutes * MIN);
+      const gapMs = Math.max(timeWindows(category).serveMs, gap.minutes * MIN);
       const collectionDeadline = item.collectionDeadline ?? new Date(Math.max(safeUntil.getTime() - gapMs, Math.min(now.getTime() + 15 * MIN, safeUntil.getTime())));
       const listing = await createListingTx(
         tx,

@@ -3,6 +3,9 @@ import { PrismaClient } from '@prisma/client';
 
 export const prisma = new PrismaClient({
   log: process.env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error'],
+  // Encrypted CNICs are left out of every query unless one asks for them on purpose
+  // (`omit: { cnicEncrypted: false }`), so no list or profile can leak them by accident
+  omit: { volunteerProfile: { cnicEncrypted: true }, organisation: { ownerCnicEncrypted: true } },
 });
 
 // Interactive-transaction settings. Neon is a remote database (~0.3 s per query

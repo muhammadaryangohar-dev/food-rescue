@@ -3,10 +3,11 @@
 import { Children, cloneElement, forwardRef, isValidElement, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  ArrowLeft, Ban, CheckCircle2, ChevronLeft, ChevronRight, CircleAlert, CircleDashed, CircleDot,
+  ArrowLeft, Ban, Check, CheckCircle2, ChevronLeft, ChevronRight, CircleAlert, CircleDashed, CircleDot,
   Clock3, Eye, EyeOff, Info, LoaderCircle, Search, TriangleAlert, Truck, X,
 } from 'lucide-react';
 import { STATUS } from '../../lib/constants.js';
+import { useT } from '../../context/PreferencesContext.jsx';
 import { hoursLeftText } from '../../lib/format.js';
 
 export const cx = (...parts) => parts.filter(Boolean).join(' ');
@@ -30,6 +31,7 @@ export function ButtonLink({ variant = 'primary', size, className, ...props }) {
 
 /** Label + control + hint + error, wired together for screen readers. */
 export function Field({ label, hint, error, optional, className, children }) {
+  const t = useT();
   const id = useId();
   const child = Children.only(children);
   const describedBy = cx(hint && `${id}-hint`, error && `${id}-error`) || undefined;
@@ -37,7 +39,7 @@ export function Field({ label, hint, error, optional, className, children }) {
     <div className={className}>
       <label htmlFor={id} className="mb-1.5 block text-sm font-semibold">
         {label}
-        {optional && <span className="ml-1.5 font-normal text-ink-soft">optional</span>}
+        {optional && <span className="ml-1.5 font-normal text-ink-soft">{t('optional')}</span>}
       </label>
       {isValidElement(child) && cloneElement(child, { id, 'aria-describedby': describedBy, 'aria-invalid': error ? true : undefined })}
       {hint && <p id={`${id}-hint`} className="mt-1.5 text-[0.83rem] text-ink-soft">{hint}</p>}
@@ -70,11 +72,12 @@ export function Select({ className, options, placeholder, children, ...props }) 
 }
 
 export function PasswordInput(props) {
+  const t = useT();
   const [shown, setShown] = useState(false);
   return (
     <div className="relative">
       <Input {...props} type={shown ? 'text' : 'password'} className="pr-12" />
-      <button type="button" onClick={() => setShown((s) => !s)} className="absolute inset-y-0 right-0 grid w-12 cursor-pointer place-items-center text-ink-soft hover:text-ink" aria-label={shown ? 'Hide password' : 'Show password'} aria-pressed={shown}>
+      <button type="button" onClick={() => setShown((s) => !s)} className="absolute inset-y-0 right-0 grid w-12 cursor-pointer place-items-center text-ink-soft hover:text-ink" aria-label={shown ? t('Hide password') : t('Show password')} aria-pressed={shown}>
         {shown ? <EyeOff size={18} aria-hidden /> : <Eye size={18} aria-hidden />}
       </button>
     </div>
@@ -158,30 +161,35 @@ export function Tag({ tone = 'neutral', icon, children, className }) {
 }
 
 export function Status({ value, label }) {
+  const t = useT();
   const [text, tone] = STATUS[value] ?? [value, 'neutral'];
-  return <Tag tone={tone}>{label ?? text}</Tag>;
+  return <Tag tone={tone}>{t(label ?? text)}</Tag>;
 }
 
 export function Urgency({ hoursLeft, nearExpiry }) {
+  const t = useT();
   if (hoursLeft === undefined || hoursLeft === null) return null;
-  if (nearExpiry) return <Tag tone="bad" icon={TriangleAlert}>Urgent: {hoursLeftText(hoursLeft)}</Tag>;
+  if (nearExpiry) return <Tag tone="bad" icon={TriangleAlert}>{t('Urgent')}: {hoursLeftText(hoursLeft)}</Tag>;
   return <Tag tone={hoursLeft <= 0 ? 'neutral' : 'info'} icon={Clock3}>{hoursLeftText(hoursLeft)}</Tag>;
 }
 
 // ---------------------------------------------------------------- layout pieces
 
-export function PageHeader({ title, description, actions, back }) {
+export function PageHeader({ title, description, actions, back, icon: Icon }) {
   return (
     <header className="mb-6">
       {back && (
-        <Link to={back[0]} className="mb-3 inline-flex items-center gap-1.5 text-sm font-semibold text-ink-soft hover:text-ink">
-          <ArrowLeft size={16} aria-hidden /> {back[1]}
+        <Link to={back[0]} className="text-ink-soft hover:text-ink mb-4 inline-flex items-center gap-1.5 rounded-full border border-line bg-[var(--color-surface)] px-3 py-1 text-sm font-semibold transition-colors hover:border-sand-deep">
+          <ArrowLeft size={15} aria-hidden /> {back[1]}
         </Link>
       )}
       <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
-        <div className="min-w-0">
-          <h1 className="text-[1.55rem] sm:text-[1.8rem]">{title}</h1>
-          {description && <p className="mt-1.5 max-w-[68ch] text-ink-soft">{description}</p>}
+        <div className="flex min-w-0 items-start gap-3.5">
+          {Icon && <span className="icon-chip mt-1" data-tone="green"><Icon size={19} strokeWidth={2} aria-hidden /></span>}
+          <div className="min-w-0">
+            <h1 className="text-[1.6rem] font-bold sm:text-[1.9rem]">{title}</h1>
+            {description && <p className="mt-1.5 max-w-[68ch] text-ink-soft">{description}</p>}
+          </div>
         </div>
         {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
       </div>
@@ -214,19 +222,53 @@ export function Panel({ className, children, pad = true, ...props }) {
  * One calm strip of figures divided by hairlines. The only colour is the small icon.
  * items: { label, value, note, tone, icon }
  */
+/** A number that counts up once when it first appears (text values are shown as they are). */
+export function CountUp({ value, duration = 700 }) {
+  const target = typeof value === 'number' ? value : Number(String(value ?? '').replace(/,/g, ''));
+  const numeric = value !== null && value !== undefined && value !== '' && Number.isFinite(target) && /^[\d,.]+$/.test(String(value));
+  const [shown, setShown] = useState(numeric ? 0 : target);
+  // A refresh animates from the number already on screen, not from 0 again
+  const last = useRef(0);
+  useEffect(() => {
+    if (!numeric) return undefined;
+    const from = last.current;
+    last.current = target;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || from === target) { setShown(target); return undefined; }
+    let frame;
+    const start = performance.now();
+    const tick = (now) => {
+      const p = Math.min(1, (now - start) / duration);
+      setShown(from + (target - from) * (1 - (1 - p) ** 3));
+      if (p < 1) frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [target, numeric, duration]);
+  if (!numeric) return value;
+  const decimals = (String(value).split('.')[1] ?? '').length;
+  return Number(shown.toFixed(decimals)).toLocaleString('en-PK', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+}
+
+const CHIP_TONES = ['green', 'clay', 'blue', 'violet'];
+
+/**
+ * Key numbers as stat cards: an icon badge, the number (counts up) and a short note.
+ * items: { label, value, note, tone: 'bad' | 'warn', icon, chip: 'green' | 'clay' | 'blue' | 'violet' | 'red' }
+ */
 export function Figures({ items, className }) {
   const shown = items.filter(Boolean);
   return (
-    <dl className={cx('panel figures grid grid-cols-2 gap-px overflow-hidden !bg-line md:flex', className)}>
+    <dl className={cx('stagger grid grid-cols-2 gap-3 sm:gap-4', shown.length >= 4 ? 'lg:grid-cols-4' : shown.length === 3 ? 'lg:grid-cols-3' : '', shown.length === 5 && 'xl:grid-cols-5', className)}>
       {shown.map((item, i) => {
         const Icon = item.icon;
+        const chip = item.chip ?? (item.tone === 'bad' ? 'red' : item.tone === 'warn' ? 'clay' : CHIP_TONES[i % CHIP_TONES.length]);
         return (
-          <div key={item.label} className={cx('min-w-0 bg-white px-5 py-4.5 md:flex-1', i === 0 && shown.length % 2 === 1 && 'max-md:col-span-2')}>
-            <dt className="text-ink-soft flex items-center gap-2 text-[0.8rem] font-medium">
-              {Icon && <Icon size={15} strokeWidth={1.8} className="text-green shrink-0" aria-hidden />}
-              {item.label}
+          <div key={item.label} className={cx('panel panel-link stat-card min-w-0 p-4 sm:p-5', i === 0 && shown.length % 2 === 1 && 'max-sm:col-span-2')}>
+            <dt className="flex items-center justify-between gap-2">
+              <span className="text-ink-soft text-[0.8rem] font-semibold">{item.label}</span>
+              {Icon && <span className="icon-chip sm" data-tone={chip}><Icon size={16} strokeWidth={2} aria-hidden /></span>}
             </dt>
-            <dd className={cx('font-display mt-2.5 text-[1.85rem] leading-none font-semibold tracking-[-0.025em] tabular-nums', item.tone === 'bad' && 'text-danger', item.tone === 'warn' && 'text-clay-ink')}>{item.value}</dd>
+            <dd className={cx('font-display mt-3 text-[1.9rem] leading-none font-bold tracking-[-0.03em] tabular-nums', item.tone === 'bad' && 'text-danger', item.tone === 'warn' && 'text-clay-ink')}><CountUp value={item.value} /></dd>
             {item.note && <dd className="text-ink-soft mt-2 text-[0.78rem]">{item.note}</dd>}
           </div>
         );
@@ -272,34 +314,99 @@ export function Notice({ tone = 'info', title, children, action, className, role
 
 // ---------------------------------------------------------------- loading, empty, error
 
-export function Loading({ label = 'Loading', className }) {
+/** A grey placeholder bar while content loads. */
+export function Skeleton({ className, style }) {
+  return <span aria-hidden className={cx('skeleton block', className)} style={style} />;
+}
+
+/** Loading: placeholder lines shaped like the content that is coming (spinner for small spots). */
+export function Loading({ label = 'Loading', className, lines = 3, spinner }) {
+  const t = useT();
+  label = t(label);
+  if (spinner) {
+    return (
+      <div className={cx('flex items-center justify-center gap-3 py-14 text-ink-soft', className)} role="status">
+        <LoaderCircle size={22} className="spin" aria-hidden />
+        <span>{label}…</span>
+      </div>
+    );
+  }
   return (
-    <div className={cx('flex items-center justify-center gap-3 py-14 text-ink-soft', className)} role="status">
-      <LoaderCircle size={22} className="spin" aria-hidden />
-      <span>{label}…</span>
+    <div className={cx('grid gap-3 py-4', className)} role="status" aria-live="polite">
+      <span className="sr-only">{label}…</span>
+      <Skeleton className="h-6 w-2/5" />
+      {Array.from({ length: lines }, (_, i) => <Skeleton key={i} className="h-16 w-full" style={{ opacity: 1 - i * 0.2 }} />)}
     </div>
   );
 }
 
-export function EmptyState({ title, children, action, icon: Icon = CircleDashed, compact }) {
+/**
+ * Nothing to show, and what to do about it. tips: short reasons/next steps shown as a list,
+ * e.g. ["You see tasks of NGOs that approved you", "Apply to more NGOs on My NGOs"].
+ */
+export function EmptyState({ title, children, action, icon: Icon = CircleDashed, compact, tips }) {
   return (
-    <div className={cx('flex flex-col items-center rounded-lg border border-dashed border-sand-deep px-6 text-center', compact ? 'py-7' : 'py-12')}>
-      <Icon size={compact ? 22 : 28} className="mb-3 text-clay-ink" aria-hidden />
+    <div className={cx('fade-in flex flex-col items-center rounded-lg border border-dashed border-sand-deep px-6 text-center', compact ? 'py-7' : 'py-12')}>
+      <span className={cx('bg-clay-soft text-clay-ink mb-3 grid place-items-center rounded-full', compact ? 'size-11' : 'size-14')}><Icon size={compact ? 20 : 26} aria-hidden /></span>
       <p className="font-display text-lg font-bold">{title}</p>
       {children && <p className="mt-1 max-w-[52ch] text-sm text-ink-soft">{children}</p>}
+      {tips?.length > 0 && (
+        <ul className="mt-3 grid max-w-[52ch] gap-1.5 text-left text-sm">
+          {tips.map((tip) => <li key={typeof tip === 'string' ? tip : tip.key} className="flex gap-2"><CheckCircle2 size={15} className="text-green mt-0.5 shrink-0" aria-hidden /><span>{tip}</span></li>)}
+        </ul>
+      )}
       {action && <div className="mt-4">{action}</div>}
     </div>
   );
 }
 
+/**
+ * A step-by-step progress bar. steps: [{ label, state: 'done' | 'current' | 'next' | 'ended' }].
+ * The filled line grows with a transition as the task moves on.
+ */
+export function ProgressSteps({ steps, label = 'Progress', className }) {
+  const done = steps.filter((s) => s.state === 'done').length;
+  const current = steps.findIndex((s) => s.state === 'current');
+  const reachedIndex = current >= 0 ? current : Math.max(0, done - 1);
+  const pct = steps.length > 1 ? (reachedIndex / (steps.length - 1)) * 100 : 100;
+  const ended = steps.some((s) => s.state === 'ended');
+  return (
+    <div className={cx('relative', className)} aria-label={label}>
+      <div className="bg-line absolute top-[15px] right-[calc(100%/var(--n)/2)] left-[calc(100%/var(--n)/2)] h-[3px] rounded-full" style={{ '--n': steps.length }} aria-hidden>
+        <div className={cx('steps-bar h-full rounded-full', ended ? 'bg-danger' : 'bg-green')} style={{ width: `${pct}%` }} />
+      </div>
+      <ol className="relative grid" style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}>
+        {steps.map((s, i) => (
+          <li key={s.label} className="flex flex-col items-center gap-1.5 text-center" aria-current={s.state === 'current' ? 'step' : undefined}>
+            <span className={cx('grid size-8 place-items-center rounded-full border-2 text-[0.8rem] font-bold transition-colors duration-300',
+              s.state === 'done' && 'bg-green border-green text-white',
+              s.state === 'current' && 'border-green bg-[var(--color-surface)] text-green ring-4 ring-green-soft',
+              s.state === 'next' && 'border-sand-deep bg-[var(--color-surface)] text-ink-soft',
+              s.state === 'ended' && 'bg-danger border-danger text-white')}>
+              {s.state === 'done' ? <Check size={15} aria-hidden /> : s.state === 'ended' ? <X size={15} aria-hidden /> : i + 1}
+            </span>
+            <span className={cx('text-[0.75rem] leading-tight sm:text-[0.8rem]', s.state === 'current' ? 'font-semibold text-ink' : 'text-ink-soft')}>{s.label}</span>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
 export function ErrorState({ error, onRetry }) {
+  const t = useT();
   return (
     <div role="alert" className="flex flex-col items-center rounded-lg border border-[#e6bdb8] bg-danger-soft px-6 py-9 text-center">
       <CircleAlert size={26} className="mb-2 text-danger" aria-hidden />
-      <p className="max-w-[60ch] font-semibold text-danger">{error?.message ?? 'Something went wrong'}</p>
-      {onRetry && <Button variant="quiet" size="sm" className="mt-4" onClick={onRetry}>Try again</Button>}
+      <p className="max-w-[60ch] font-semibold text-danger">{error?.message ?? t('Something went wrong')}</p>
+      {onRetry && <Button variant="quiet" size="sm" className="mt-4" onClick={onRetry}>{t('Try again')}</Button>}
     </div>
   );
+}
+
+function RefreshNote() {
+  const t = useT();
+  return t('Could not refresh. Showing the last data received.');
 }
 
 /** Renders the right state for a useApi() result. children(data) draws the content. */
@@ -308,23 +415,24 @@ export function Async({ query, children, loadingLabel }) {
   if (query.error && query.data === undefined) return <ErrorState error={query.error} onRetry={query.reload} />;
   if (query.data === undefined) return null;
   return (
-    <>
-      {query.error && <Notice tone="warn" className="mb-4" title="Could not refresh. Showing the last data received.">{query.error.message}</Notice>}
+    <div className="fade-in">
+      {query.error && <Notice tone="warn" className="mb-4" title={<RefreshNote />}>{query.error.message}</Notice>}
       {children(query.data)}
-    </>
+    </div>
   );
 }
 
 // ---------------------------------------------------------------- table
 
 export function Pagination({ page, pages, onChange, total }) {
+  const t = useT();
   if (pages <= 1) return null;
   return (
-    <nav className="flex items-center justify-between gap-3 border-t border-line px-4 py-3 text-sm" aria-label="Pages">
-      <span className="text-ink-soft tabular-nums">{total} results · page {page} of {pages}</span>
+    <nav className="flex items-center justify-between gap-3 border-t border-line px-4 py-3 text-sm" aria-label={t('Pages')}>
+      <span className="text-ink-soft tabular-nums">{t('{total} results · page {page} of {pages}', { total, page, pages })}</span>
       <div className="flex gap-2">
-        <Button variant="quiet" size="sm" disabled={page <= 1} onClick={() => onChange(page - 1)}><ChevronLeft size={16} aria-hidden />Previous</Button>
-        <Button variant="quiet" size="sm" disabled={page >= pages} onClick={() => onChange(page + 1)}>Next<ChevronRight size={16} aria-hidden /></Button>
+        <Button variant="quiet" size="sm" disabled={page <= 1} onClick={() => onChange(page - 1)}><ChevronLeft size={16} aria-hidden />{t('Previous')}</Button>
+        <Button variant="quiet" size="sm" disabled={page >= pages} onClick={() => onChange(page + 1)}>{t('Next')}<ChevronRight size={16} aria-hidden /></Button>
       </div>
     </nav>
   );
@@ -341,6 +449,7 @@ export function usePages(rows, size = 12) {
 
 /** columns: [{ header, cell(row), className, align }] */
 export function DataTable({ columns, rows, empty, rowKey = (r) => r.id, pageSize = 12, caption }) {
+  const t = useT();
   const { slice, ...paging } = usePages(rows, pageSize);
   if (rows.length === 0) return empty ?? <EmptyState title="Nothing here yet" />;
   return (
@@ -348,7 +457,7 @@ export function DataTable({ columns, rows, empty, rowKey = (r) => r.id, pageSize
       <div className="overflow-x-auto">
         <table className="data stack">
           {caption && <caption className="sr-only">{caption}</caption>}
-          <thead><tr>{columns.map((c) => <th key={c.header} scope="col" className={cx(c.align === 'right' && 'text-right')}>{c.header || <span className="sr-only">Actions</span>}</th>)}</tr></thead>
+          <thead><tr>{columns.map((c) => <th key={c.header} scope="col" className={cx(c.align === 'right' && 'text-right')}>{c.header || <span className="sr-only">{t('Actions')}</span>}</th>)}</tr></thead>
           <tbody>
             {slice.map((row) => (
               <tr key={rowKey(row)}>
@@ -367,6 +476,7 @@ export function DataTable({ columns, rows, empty, rowKey = (r) => r.id, pageSize
 
 /** Native <dialog>: focus is trapped and Escape closes it. */
 export function Modal({ open, onClose, title, children, wide }) {
+  const t = useT();
   const ref = useRef(null);
   const titleId = useId();
   useEffect(() => {
@@ -379,7 +489,7 @@ export function Modal({ open, onClose, title, children, wide }) {
       <div className="p-5 sm:p-6">
         <div className="mb-4 flex items-start justify-between gap-4">
           <h2 id={titleId} className="text-xl font-bold">{title}</h2>
-          <button type="button" onClick={onClose} className="-mt-1 -mr-1 grid size-9 shrink-0 cursor-pointer place-items-center rounded-md text-ink-soft hover:bg-sand" aria-label="Close dialog">
+          <button type="button" onClick={onClose} className="-mt-1 -mr-1 grid size-9 shrink-0 cursor-pointer place-items-center rounded-md text-ink-soft hover:bg-sand" aria-label={t('Close dialog')}>
             <X size={18} aria-hidden />
           </button>
         </div>
@@ -394,6 +504,7 @@ export function Modal({ open, onClose, title, children, wide }) {
  * onConfirm(reason) should resolve to true to close the dialog.
  */
 export function ConfirmDialog({ open, onClose, title, children, confirmLabel, danger, reason, onConfirm, pending }) {
+  const t = useT();
   const [text, setText] = useState('');
   const [touched, setTouched] = useState(false);
   useEffect(() => {
@@ -413,12 +524,12 @@ export function ConfirmDialog({ open, onClose, title, children, confirmLabel, da
       >
         {children && <div className="mb-4 text-ink-soft">{children}</div>}
         {reason && (
-          <Field label={reason.label} optional={!reason.required} error={touched && invalid ? `Write at least ${min} characters` : null} className="mb-4">
+          <Field label={reason.label} optional={!reason.required} error={touched && invalid ? t('Write at least {n} characters', { n: min }) : null} className="mb-4">
             <Textarea value={text} onChange={(e) => setText(e.target.value)} maxLength={reason.maxLength ?? 300} />
           </Field>
         )}
         <div className="flex flex-wrap justify-end gap-2">
-          <Button variant="quiet" onClick={onClose}>Go back</Button>
+          <Button variant="quiet" onClick={onClose}>{t('Go back')}</Button>
           <Button type="submit" variant={danger ? 'danger' : 'primary'} loading={pending}>{confirmLabel}</Button>
         </div>
       </form>

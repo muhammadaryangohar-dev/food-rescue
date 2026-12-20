@@ -56,12 +56,24 @@ export const CANCELLATION_REASONS = {
   OTHER: null,
 };
 
+// Why a restaurant cooked more than planned on the day (prevention track, 2026-12-20)
+export const EXTRA_BATCH_REASONS = {
+  RUSH: 'More walk-in customers than expected',
+  GROUP_WALK_IN: 'A large group came without booking',
+  BOOKING_ADDED: 'A booking was made at short notice',
+  EVENT_NEARBY: 'An event or match nearby',
+  WEATHER: 'The weather brought more customers',
+  ONLINE_ORDERS: 'More delivery or online orders',
+  OTHER: null,
+};
+
 /**
  * Turn { reasonCode, note } into the text stored and shown to the user. OTHER, and any code
  * without a fixed message, needs a note. Throws a plain-language Error for the caller to wrap.
  */
 export function reasonText(list, code, note) {
-  const entry = list[code];
+  // Own keys only: "constructor" or "toString" are not reason codes
+  const entry = Object.hasOwn(list, code) ? list[code] : undefined;
   if (!entry && entry !== null) throw new Error(`Unknown reason code ${code}. Choose one from the list.`);
   const fixed = entry && typeof entry === 'object' ? entry.message : entry;
   if (!fixed && !note) throw new Error('Write a short note explaining the reason');

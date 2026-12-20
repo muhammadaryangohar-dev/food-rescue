@@ -3,18 +3,19 @@
 // with a reason from the list. The NGO sees each rider's CNIC picture, face photo,
 // driving licence and vehicle papers.
 import { useState } from 'react';
-import { Bike, Phone, Star } from 'lucide-react';
+import { Bike, CircleCheckBig, FileText, IdCard, Phone, ShieldCheck, Star, UserRoundCheck, UserRoundX, UsersRound } from 'lucide-react';
 import { riderApi } from '../../api/index.js';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { useT } from '../../context/PreferencesContext.jsx';
 import { useAction } from '../../context/ToastContext.jsx';
 import { useApi, useTitle } from '../../hooks/useApi.js';
 import { VEHICLE_LABEL } from '../../lib/constants.js';
 import { date, hourLabel } from '../../lib/format.js';
-import { Async, Button, Checkbox, ConfirmDialog, EmptyState, Facts, Modal, Notice, PageHeader, Status, Tabs, Tag } from '../../components/ui/index.jsx';
+import { Async, Button, Checkbox, ConfirmDialog, EmptyState, Facts, Figures, Modal, Notice, PageHeader, Status, Tabs, Tag, cx } from '../../components/ui/index.jsx';
 import { Avatar, Board, Columns, MiniStats } from '../../components/ui/dashboard.jsx';
 import { Stars } from '../../components/domain/RatingPanel.jsx';
 import { VerificationNotice } from '../../components/domain/Common.jsx';
-import { DocumentList, ReasonPicker, reasonBody } from '../../components/domain/Documents.jsx';
+import { DocumentList, ReasonPicker, reasonBody, reasonProblem } from '../../components/domain/Documents.jsx';
 
 const GROUPS = { applications: ['PENDING'], active: ['APPROVED'], suspended: ['SUSPENDED'], past: ['REJECTED', 'REMOVED', 'LEFT', 'EXPIRED'] };
 const ACTION = {
@@ -24,97 +25,141 @@ const ACTION = {
 };
 
 function Approve({ member, onClose, onDone }) {
+  const t = useT();
   const [checked, setChecked] = useState(false);
   const [terms, setTerms] = useState(false);
   const termsText = useApi(() => riderApi.terms(), []);
   const [run, pending] = useAction();
   return (
-    <Modal open onClose={onClose} title={`Approve ${member.rider.name}`} wide>
-      <form onSubmit={(e) => { e.preventDefault(); run(() => riderApi.decide(member.id, { action: 'APPROVE', cnicChecked: true, termsAccepted: true }), { success: `${member.rider.name} can now ride for you.`, onDone: async () => { onClose(); await onDone(); } }); }} className="grid gap-4">
-        <Notice tone="sand">Meet the rider. The CNIC card's last 4 digits must be <strong className="font-mono">{member.rider.cnicLast4}</strong>{member.rider.drivingLicenceNumber && <>; driving licence <strong className="font-mono">{member.rider.drivingLicenceNumber}</strong></>}. Compare their face with the photo below.</Notice>
-        <DocumentList documents={member.rider.documents} empty="The rider has not uploaded any documents yet." />
-        <Checkbox label="I have checked the rider's original CNIC card and face in person" checked={checked} onChange={(e) => setChecked(e.target.checked)} />
-        <Checkbox label="We accept responsibility for this rider" hint={termsText.data} checked={terms} onChange={(e) => setTerms(e.target.checked)} />
-        <div className="flex justify-end gap-2">
-          <Button variant="quiet" onClick={onClose}>Go back</Button>
-          <Button type="submit" disabled={!checked || !terms} loading={!!pending}>Approve rider</Button>
+    <Modal open onClose={onClose} title={t('Approve {name}', { name: member.rider.name })} wide>
+      <form onSubmit={(e) => { e.preventDefault(); run(() => riderApi.decide(member.id, { action: 'APPROVE', cnicChecked: true, termsAccepted: true }), { success: t('{name} can now ride for you.', { name: member.rider.name }), onDone: async () => { onClose(); await onDone(); } }); }} className="grid gap-5">
+        <Notice tone="sand">{t('Meet the rider. Their CNIC card must show')} <strong className="font-mono">{member.rider.cnic ?? member.rider.cnicLast4}</strong>{member.rider.drivingLicenceNumber && <>; {t('driving licence')} <strong className="font-mono">{member.rider.drivingLicenceNumber}</strong></>}. {t('Compare their face with the photo below.')}</Notice>
+        <section>
+          <StepTitle icon={FileText} n={1}>{t('Documents')}</StepTitle>
+          <div className="border-line rounded-xl border px-4 py-1"><DocumentList documents={member.rider.documents} empty={t('The rider has not uploaded any documents yet.')} /></div>
+        </section>
+        <section className="grid gap-3">
+          <StepTitle icon={ShieldCheck} n={2}>{t('Your checks')}</StepTitle>
+          <div className="bg-sand/50 grid gap-3 rounded-xl p-4">
+            <Checkbox label={t("I have checked the rider's original CNIC card and face in person")} checked={checked} onChange={(e) => setChecked(e.target.checked)} />
+            <Checkbox label={t('We accept responsibility for this rider')} hint={termsText.data} checked={terms} onChange={(e) => setTerms(e.target.checked)} />
+          </div>
+        </section>
+        <div className="border-line flex flex-wrap justify-end gap-2 border-t pt-4">
+          <Button variant="quiet" onClick={onClose}>{t('Go back')}</Button>
+          <Button type="submit" disabled={!checked || !terms} loading={!!pending}>{t('Approve rider')}</Button>
         </div>
       </form>
     </Modal>
   );
 }
 
+/** A numbered step heading inside the approval dialog. */
+function StepTitle({ icon: Icon, n, children }) {
+  return (
+    <h3 className="mb-2.5 flex items-center gap-2.5 text-[0.95rem]">
+      <span className="icon-chip sm" data-tone="green"><Icon size={15} aria-hidden /></span>
+      <span><span className="text-ink-soft mr-1.5 tabular-nums">{n}.</span>{children}</span>
+    </h3>
+  );
+}
+
+/** Identity facts beside the uploaded documents: shown open for applications, folded away otherwise. */
+function Papers({ member, record }) {
+  const t = useT();
+  const { rider } = member;
+  return (
+    <div className="grid gap-4 md:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
+      <div className="min-w-0">
+        <p className="text-ink-soft mb-2.5 flex items-center gap-1.5 text-[0.78rem] font-semibold tracking-wide uppercase"><IdCard size={14} aria-hidden />{t('Identity and vehicle')}</p>
+        <Facts columns={2} items={[
+          [t('CNIC'), <span key="cnic" className="font-mono">{rider.cnic ?? t('ends in {digits}', { digits: rider.cnicLast4 })}</span>],
+          [t('Driving licence'), rider.drivingLicenceNumber],
+          [t('Vehicles'), rider.vehicles?.length ? rider.vehicles.map((v) => `${t(VEHICLE_LABEL[v.type])}${v.registrationNumber ? ` ${v.registrationNumber}` : ''}${v.isActive ? ` ${t('(in use)')}` : ''}`).join(', ') : null],
+          [t('Applied'), date(member.appliedAt)],
+          [t('Emergency contact'), rider.emergencyContact && `${rider.emergencyContact.name}, ${rider.emergencyContact.phone}`],
+          [t('Reliability'), record?.reliability ? <Status value={record.reliability.level} /> : null],
+          [t('Badges'), record?.badges.length ? record.badges.map((b) => b.label).join(', ') : null],
+        ]} />
+      </div>
+      <div className="bg-sand/45 border-line min-w-0 rounded-xl border px-4 pt-3 pb-1">
+        <p className="text-ink-soft flex items-center gap-1.5 text-[0.78rem] font-semibold tracking-wide uppercase"><FileText size={14} aria-hidden />{t('Documents')}</p>
+        <div className="pb-2"><DocumentList documents={rider.documents} empty={t('No documents uploaded.')} /></div>
+      </div>
+    </div>
+  );
+}
+
 function RiderCard({ member, onAction }) {
+  const t = useT();
   const { rider, record } = member;
   const accepted = ['APPROVED', 'SUSPENDED'].includes(member.status);
-  const hours = rider.workingHours ? `${hourLabel(rider.workingHours.from)} to ${hourLabel(rider.workingHours.to)}` : 'any time';
+  const hours = rider.workingHours ? t('{from} to {to}', { from: hourLabel(rider.workingHours.from), to: hourLabel(rider.workingHours.to) }) : t('any time');
   return (
-    <article className="panel p-4 sm:p-5">
+    <article className={cx('panel fade-in overflow-hidden', member.status === 'PENDING' && 'border-clay/45')}>
+      <div className="p-4 sm:p-5">
       <div className="flex flex-wrap items-start gap-4">
         <Avatar name={rider.name} size="lg" />
         <div className="min-w-0 flex-1 basis-52">
           <h2 className="text-lg font-bold">{rider.name}</h2>
-          <p className="text-ink-soft text-sm">{[rider.vehicleType && `${VEHICLE_LABEL[rider.vehicleType]}, up to ${rider.maxServings ?? 'any'} servings`, rider.serviceArea, hours].filter(Boolean).join(' · ')}</p>
+          <p className="text-ink-soft text-sm">{[rider.vehicleType && t('{vehicle}, up to {n} servings', { vehicle: t(VEHICLE_LABEL[rider.vehicleType]), n: rider.maxServings ?? t('any') }), rider.serviceArea, hours].filter(Boolean).join(' · ')}</p>
           <div className="mt-2 flex flex-wrap gap-2">
-            <Status value={member.status} label={member.status === 'PENDING' ? 'Waiting for your decision' : member.status === 'REJECTED' ? 'Rejected' : undefined} />
-            {member.status === 'APPROVED' && <Tag tone={rider.onDuty ? 'good' : 'neutral'}>{rider.onDuty ? 'On duty' : 'Off duty'}</Tag>}
-            {rider.adminCheck !== 'VERIFIED' && <Tag tone="warn">Admin check not passed</Tag>}
-            {member.termsAcceptedAt && <Tag tone="info" icon={false}>Your responsibility</Tag>}
+            <Status value={member.status} label={member.status === 'PENDING' ? t('Waiting for your decision') : member.status === 'REJECTED' ? t('Rejected') : undefined} />
+            {member.status === 'APPROVED' && <Tag tone={rider.onDuty ? 'good' : 'neutral'}>{rider.onDuty ? t('On duty') : t('Off duty')}</Tag>}
+            {rider.adminCheck !== 'VERIFIED' && <Tag tone="warn">{t('Admin check not passed')}</Tag>}
+            {member.termsAcceptedAt && <Tag tone="info" icon={false}>{t('Your responsibility')}</Tag>}
             {record && record.warning !== 'NONE' && <Status value={record.warning} />}
           </div>
         </div>
         {rider.phone && <a className="btn btn-quiet btn-sm" href={`tel:${rider.phone}`}><Phone size={14} aria-hidden />{rider.phone}</a>}
       </div>
 
-      {member.riderNote && <p className="bg-sand mt-4 rounded-2xl px-4 py-2.5 text-sm">Note from rider: {member.riderNote}</p>}
-      {member.decisionReason && <p className="text-ink-soft mt-3 text-sm">Reason recorded: {member.decisionReason}</p>}
+      {member.riderNote && <p className="bg-sand mt-4 rounded-2xl px-4 py-2.5 text-sm">{t('Note from rider:')} {member.riderNote}</p>}
+      {member.decisionReason && <p className="text-ink-soft mt-3 text-sm">{t('Reason recorded:')} {member.decisionReason}</p>}
 
       {record && (
         <MiniStats className="mt-4" items={[
-          ['Deliveries', `${record.deliveries} (${record.servingsDelivered} servings)`],
-          ['On time', record.onTimeRate === null ? 'No history' : `${record.onTimeRate}%`],
-          ['No-shows', record.noShows],
-          ['Rating', record.ratings.average === null ? `${record.ratings.count} of ${record.ratings.shownFrom} needed` : <span className="inline-flex items-center gap-1.5">{record.ratings.average}<Stars value={record.ratings.average} /></span>],
+          [t('Deliveries'), t('{n} ({servings} servings)', { n: record.deliveries, servings: record.servingsDelivered })],
+          [t('On time'), record.onTimeRate === null ? t('No history') : `${record.onTimeRate}%`],
+          [t('No-shows'), record.noShows],
+          [t('Rating'), record.ratings.average === null ? t('{count} of {needed} needed', { count: record.ratings.count, needed: record.ratings.shownFrom }) : <span className="inline-flex items-center gap-1.5">{record.ratings.average}<Stars value={record.ratings.average} /></span>],
         ]} />
       )}
 
-      <details className="mt-3">
-        <summary className="text-green cursor-pointer text-sm font-bold">More details</summary>
-        <Facts columns={3} className="mt-3" items={[
-          ['CNIC ends in', rider.cnicLast4],
-          ['Driving licence', rider.drivingLicenceNumber],
-          ['Vehicles', rider.vehicles?.length ? rider.vehicles.map((v) => `${VEHICLE_LABEL[v.type]}${v.registrationNumber ? ` ${v.registrationNumber}` : ''}${v.isActive ? ' (in use)' : ''}`).join(', ') : null],
-          ['Applied', date(member.appliedAt)],
-          ['Emergency contact', rider.emergencyContact && `${rider.emergencyContact.name}, ${rider.emergencyContact.phone}`],
-          ['Reliability', record?.reliability ? <Status value={record.reliability.level} /> : null],
-          ['Badges', record?.badges.length ? record.badges.map((b) => b.label).join(', ') : null],
-        ]} />
-        <div className="mt-3"><DocumentList documents={rider.documents} empty="No documents uploaded." /></div>
-      </details>
+      {member.status === 'PENDING' ? (
+        <div className="border-line mt-4 border-t pt-4"><Papers member={member} record={record} /></div>
+      ) : (
+        <details className="group mt-3">
+          <summary className="text-green cursor-pointer text-sm font-bold">{t('More details')}</summary>
+          <div className="mt-3"><Papers member={member} record={record} /></div>
+        </details>
+      )}
+      </div>
 
-      <div className="border-line mt-4 flex flex-wrap justify-end gap-2 border-t pt-4">
-        {member.status === 'PENDING' && (<><Button variant="quiet" size="sm" onClick={() => onAction('REJECT', member)}>Reject</Button><Button size="sm" disabled={rider.adminCheck !== 'VERIFIED'} onClick={() => onAction('APPROVE', member)}>Check documents and approve</Button></>)}
-        {accepted && <Button variant="danger" size="sm" onClick={() => onAction('REMOVE', member)}>Remove</Button>}
-        {member.status === 'APPROVED' && <Button variant="quiet" size="sm" onClick={() => onAction('SUSPEND', member)}>Suspend</Button>}
-        {member.status === 'SUSPENDED' && <Button size="sm" onClick={() => onAction('REINSTATE', member)}>Reinstate</Button>}
-        {!['PENDING', 'APPROVED', 'SUSPENDED'].includes(member.status) && <span className="text-ink-soft text-sm">No action needed</span>}
+      <div className="border-line bg-sand/35 flex flex-wrap items-center justify-end gap-2 border-t px-4 py-3 sm:px-5">
+        {member.status === 'PENDING' && (<><Button variant="quiet" size="sm" onClick={() => onAction('REJECT', member)}>{t('Reject')}</Button><Button size="sm" disabled={rider.adminCheck !== 'VERIFIED'} onClick={() => onAction('APPROVE', member)}>{t('Check documents and approve')}</Button></>)}
+        {accepted && <Button variant="danger" size="sm" onClick={() => onAction('REMOVE', member)}>{t('Remove')}</Button>}
+        {member.status === 'APPROVED' && <Button variant="quiet" size="sm" onClick={() => onAction('SUSPEND', member)}>{t('Suspend')}</Button>}
+        {member.status === 'SUSPENDED' && <Button size="sm" onClick={() => onAction('REINSTATE', member)}>{t('Reinstate')}</Button>}
+        {!['PENDING', 'APPROVED', 'SUSPENDED'].includes(member.status) && <span className="text-ink-soft text-sm">{t('No action needed')}</span>}
       </div>
     </article>
   );
 }
 
 function OwnRating() {
+  const t = useT();
   const query = useApi(() => riderApi.myOrganisationRating(), []);
   const { user } = useAuth();
   const r = query.data;
   if (!r) return null;
   const side = user.role === 'NGO' ? r.asNgo : r.asDonor;
   return (
-    <Board title="How riders rate you" icon={Star} pad={false}>
+    <Board title={t('How riders rate you')} icon={Star} pad={false}>
       <div className="px-4 py-4 sm:px-5">
         {side.average === null
-          ? <p className="text-sm">An average appears after {r.shownFrom} ratings. {side.count} so far.</p>
-          : <p className="flex items-center gap-3"><span className="font-display text-4xl font-extrabold">{side.average}</span><span><Stars value={side.average} /><span className="text-ink-soft block text-sm">from {side.count} ratings</span></span></p>}
+          ? <p className="text-sm">{t('An average appears after {n} ratings. {count} so far.', { n: r.shownFrom, count: side.count })}</p>
+          : <p className="flex items-center gap-3"><span className="font-display text-4xl font-extrabold">{side.average}</span><span><Stars value={side.average} /><span className="text-ink-soft block text-sm">{t('from {n} ratings', { n: side.count })}</span></span></p>}
       </div>
       {r.recentComments.length > 0 && (
         <ul className="divide-line border-line divide-y border-t">
@@ -126,35 +171,43 @@ function OwnRating() {
 }
 
 export default function OrganisationRiders() {
-  useTitle('Food Riders');
+  const t = useT();
+  useTitle(t('Food Riders'));
   const query = useApi(() => riderApi.organisationRiders(), [], { poll: 45_000 });
   const [tab, setTab] = useState(null);
   const [dialog, setDialog] = useState(null);
   const [reason, setReason] = useState({});
+  const [reasonError, setReasonError] = useState(null);
   const [run, pending] = useAction();
 
   const onAction = (action, member) => {
-    if (action === 'REINSTATE') run(() => riderApi.decide(member.id, { action }), { success: 'Rider reinstated.', onDone: query.reload });
-    else { setReason({}); setDialog({ action, member }); }
+    if (action === 'REINSTATE') run(() => riderApi.decide(member.id, { action }), { success: t('Rider reinstated.'), onDone: query.reload });
+    else { setReason({}); setReasonError(null); setDialog({ action, member }); }
   };
   const info = dialog && ACTION[dialog.action];
 
   return (
     <>
-      <PageHeader title="Food Riders" description="Riders apply to ride for your NGO after an administrator has checked them. Meet each rider, check their CNIC and face, and approve: your NGO then takes responsibility for them and pays them per completed ride." />
+      <PageHeader icon={Bike} title={t('Food Riders')} description={t('Riders apply to ride for your NGO after an administrator has checked them. Meet each rider, check their CNIC and face, and approve: your NGO then takes responsibility for them and pays them per completed ride.')} />
       <VerificationNotice />
       <Columns aside={<OwnRating />}>
       <div className="min-w-0">
-      <Async query={query} loadingLabel="Loading riders">
+      <Async query={query} loadingLabel={t('Loading riders')}>
         {(members) => {
           const count = (k) => members.filter((m) => GROUPS[k].includes(m.status)).length;
           const current = tab ?? (count('applications') ? 'applications' : 'active');
           const rows = members.filter((m) => GROUPS[current].includes(m.status));
           return (
             <>
-              <div className="mb-4"><Tabs value={current} onChange={setTab} options={[['applications', 'Applications', count('applications')], ['active', 'Approved', count('active')], ['suspended', 'Suspended', count('suspended')], ['past', 'Past', count('past')]]} /></div>
-              {rows.length ? <div className="grid gap-4">{rows.map((m) => <RiderCard key={m.id} member={m} onAction={onAction} />)}</div>
-                : <EmptyState icon={Bike} title="No riders in this list">Riders choose your organisation from their app and apply.</EmptyState>}
+              <Figures className="mb-5" items={[
+                { label: t('Applications'), value: count('applications'), note: t('waiting for your decision'), icon: UserRoundCheck, chip: 'clay', tone: count('applications') ? 'warn' : undefined },
+                { label: t('Approved'), value: count('active'), note: t('ride for you'), icon: UsersRound, chip: 'green' },
+                { label: t('On duty now'), value: members.filter((m) => m.status === 'APPROVED' && m.rider.onDuty).length, note: t('can take a ride'), icon: CircleCheckBig, chip: 'blue' },
+                { label: t('Suspended'), value: count('suspended'), note: t('cannot take your tasks'), icon: UserRoundX, chip: 'violet' },
+              ]} />
+              <div className="mb-4"><Tabs value={current} onChange={setTab} options={[['applications', t('Applications'), count('applications')], ['active', t('Approved'), count('active')], ['suspended', t('Suspended'), count('suspended')], ['past', t('Past'), count('past')]]} /></div>
+              {rows.length ? <div className="stagger grid gap-4">{rows.map((m) => <RiderCard key={m.id} member={m} onAction={onAction} />)}</div>
+                : <EmptyState icon={Bike} title={t('No riders in this list')} tips={[t('Riders are approved by the administrator first, then apply to up to 3 NGOs'), t('You meet the rider, check the CNIC and face photo, then approve'), t('One approval is enough for them to deliver your food')]}>{t('Riders choose your organisation from their app and apply.')}</EmptyState>}
             </>
           );
         }}
@@ -162,13 +215,16 @@ export default function OrganisationRiders() {
       </div>
       </Columns>
       {dialog?.action === 'APPROVE' && <Approve member={dialog.member} onClose={() => setDialog(null)} onDone={query.reload} />}
-      <ConfirmDialog open={!!info} onClose={() => setDialog(null)} title={info?.title} confirmLabel={info?.label} danger pending={!!pending}
+      <ConfirmDialog open={!!info} onClose={() => setDialog(null)} title={info ? t(info.title) : undefined} confirmLabel={info ? t(info.label) : undefined} danger pending={!!pending}
         onConfirm={() => {
+          const why = reasonProblem(reason);
+          setReasonError(why);
+          if (why) return false;
           const r = reasonBody(reason);
-          return run(() => riderApi.decide(dialog.member.id, { action: dialog.action, ...(r.reasonCode ? { reasonCode: r.reasonCode } : {}), ...(r.note ? { reason: r.note } : {}) }), { success: info.done, onDone: query.reload });
+          return run(() => riderApi.decide(dialog.member.id, { action: dialog.action, ...(r.reasonCode ? { reasonCode: r.reasonCode } : {}), ...(r.note ? { reason: r.note } : {}) }), { success: t(info.done), onDone: query.reload });
         }}>
-        <p className="mb-3">{info?.note}</p>
-        <ReasonPicker list="riderRejection" value={reason} onChange={setReason} label="Reason (the rider will see this)" />
+        <p className="mb-3">{info ? t(info.note) : undefined}</p>
+        <ReasonPicker list="riderRejection" value={reason} onChange={(r) => { setReason(r); setReasonError(null); }} label={t('Reason (the rider will see this)')} error={reasonError} />
       </ConfirmDialog>
     </>
   );

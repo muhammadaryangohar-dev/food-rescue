@@ -3,8 +3,10 @@
 // places behind it. On small screens a sliding switch does the same job.
 import { useEffect, useRef } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Bike, CalendarDays, HandHeart, UtensilsCrossed } from 'lucide-react';
+import { ArrowLeft, Bike, CalendarDays, HandHeart, ShieldCheck, UtensilsCrossed } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { useT } from '../../context/PreferencesContext.jsx';
+import { PreferenceSwitches } from '../../components/ui/Preferences.jsx';
 import { useTitle } from '../../hooks/useApi.js';
 import { basePath } from '../../lib/routes.js';
 import Brand, { Mark } from '../../components/Brand.jsx';
@@ -24,15 +26,17 @@ function Pane({ side, active, children, paneRef }) {
 }
 
 function SlideText({ show, title, body, action, to }) {
+  const t = useT();
   return (
     <div className={cx('auth-slide-text', show && 'is-shown')} inert={!show} aria-hidden={!show || undefined}>
-      <span className="grid size-24 place-items-center rounded-[1.75rem] bg-white/10" aria-hidden><Mark light height={42} /></span>
-      <p className="font-display mt-8 text-[2.4rem] leading-[1.12] font-extrabold tracking-[-0.035em]">{title}</p>
-      <p className="mt-4 max-w-[30ch] text-lg text-[#d3e0d9]">{body}</p>
-      <Link to={to} className="btn btn-lg mt-8 !border-white/70 !px-10 !text-white hover:!bg-white hover:!text-[#1c322d]">{action}</Link>
+      <span className="grid size-24 place-items-center rounded-[1.75rem] bg-white/10 ring-1 ring-white/15 backdrop-blur-sm" aria-hidden><Mark light height={42} /></span>
+      <p className="font-display mt-8 text-[2.4rem] leading-[1.12] font-extrabold tracking-[-0.035em]">{t(title)}</p>
+      <p className="mt-4 max-w-[30ch] text-lg text-white/80">{t(body)}</p>
+      <Link to={to} className="btn btn-lg mt-8 !border-white/70 !px-10 !text-white hover:!bg-white/15">{t(action)}</Link>
       <ul className="mt-12 flex gap-3" aria-hidden>
-        {ICONS.map((Icon, i) => <li key={i} className="grid size-12 place-items-center rounded-full bg-white text-[#1c322d]"><Icon size={21} /></li>)}
+        {ICONS.map((Icon, i) => <li key={i} className="grid size-12 place-items-center rounded-2xl bg-white/12 text-white ring-1 ring-white/20 backdrop-blur-sm transition-transform hover:-translate-y-1"><Icon size={21} /></li>)}
       </ul>
+      <p className="mt-5 inline-flex items-center gap-2 text-sm text-white/70"><ShieldCheck size={15} aria-hidden />{t('Every account is checked by our team')}</p>
     </div>
   );
 }
@@ -41,8 +45,9 @@ export default function AuthStage() {
   const { user } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
+  const t = useT();
   const joining = location.pathname === '/register';
-  useTitle(joining ? 'Join us' : 'Log in');
+  useTitle(joining ? t('Join us') : t('Log in'));
   const loginPane = useRef(null);
   const joinPane = useRef(null);
   const previous = useRef(joining);
@@ -68,13 +73,16 @@ export default function AuthStage() {
     <div className="auth-page">
       <header className="mx-auto flex w-full max-w-[74rem] items-center justify-between gap-4 px-4 py-5">
         <Brand />
-        <Link to="/" className="btn btn-quiet btn-sm whitespace-nowrap"><ArrowLeft size={15} aria-hidden /><span className="max-sm:sr-only">Back to</span> <span className="sm:-ml-1">home</span></Link>
+        <div className="flex items-center gap-1">
+          <PreferenceSwitches />
+          <Link to="/" className="btn btn-quiet btn-sm whitespace-nowrap" aria-label={t('Home')}><ArrowLeft size={15} aria-hidden /><span className="max-sm:hidden">{t('Home')}</span></Link>
+        </div>
       </header>
 
-      <main className="mx-auto w-full max-w-[74rem] px-3 pb-10 sm:px-4">
-        <div className={cx('auth-switch', joining && 'is-joining')} role="group" aria-label="Log in or join">
-          <button type="button" aria-pressed={!joining} onClick={() => go('/login')}>Log in</button>
-          <button type="button" aria-pressed={joining} onClick={() => go('/register')}>Join us</button>
+      <main className="page-enter mx-auto w-full max-w-[74rem] px-3 pb-10 sm:px-4">
+        <div className={cx('auth-switch', joining && 'is-joining')} role="group" aria-label={t('Log in or join')}>
+          <button type="button" aria-pressed={!joining} onClick={() => go('/login')}>{t('Log in')}</button>
+          <button type="button" aria-pressed={joining} onClick={() => go('/register')}>{t('Join us')}</button>
         </div>
 
         <div className={cx('auth-card', joining && 'is-joining')}>

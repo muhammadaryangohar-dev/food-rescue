@@ -7,6 +7,14 @@
     <meta name="description" content="FoodRescue connects licensed restaurants and caterers with NGOs and volunteer Food Riders so surplus food reaches people." />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>FoodRescue</title>
+    <script>
+      // Apply the saved theme before the page paints (no white flash in dark mode)
+      try {
+        var th = localStorage.getItem('fr-theme') || 'system';
+        var dark = th === 'dark' || (th === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

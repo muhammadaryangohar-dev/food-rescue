@@ -17,7 +17,9 @@ import { prisma } from '../../lib/prisma.js';
 import { forbidden } from '../../lib/errors.js';
 import { listingQuantities } from '../../lib/quantities.js';
 import { pkToday } from '../../lib/time.js';
-import { preventedServings, wasteRatio } from '../food-prevention/forecast.js';
+import { wasteRatio } from '../food-prevention/forecast.js';
+// preventedFor: no credit when the forecast shown was only an estimate (2026-12-20)
+import { preventedFor } from '../food-prevention/food.service.js';
 
 const DAY_MS = 24 * 3_600_000;
 const dayLabel = (d) => pkToday(new Date(d)).toISOString().slice(0, 10);
@@ -101,7 +103,7 @@ export async function impactSummary(user, { days = 30, scope = 'all', interval =
       ? []
       : await prisma.dailyFoodRecord.findMany({
           where: { date: { gte: sinceDay }, foodItem: { organisation: { type: 'RESTAURANT' }, ...(s.kind === 'donor' ? { organisationId: s.orgId } : {}) } },
-          select: { date: true, planned: true, prepared: true, wasted: true, forecastShown: true },
+          select: { date: true, planned: true, prepared: true, wasted: true, forecastShown: true, forecastEstimated: true },
         });
 
   // ---- Listed (for the rescue rate)
@@ -116,7 +118,7 @@ export async function impactSummary(user, { days = 30, scope = 'all', interval =
   const rescued = sum(deliveries, (d) => d.quantity);
   const lostInTransit = sum(lostInTransitRows, (r) => r.qty);
   const expiredUnclaimed = sum(expiredRows, (r) => r.qty);
-  const prevented = sum(records, (r) => preventedServings(r));
+  const prevented = sum(records, (r) => preventedFor(r));
   // Waste ratio: only records that report waste (restaurants), minus food that was rescued
   const wasteRecords = records.filter((r) => r.wasted !== null && r.wasted !== undefined);
   const rescuedFromRestaurants = (rows) => sum(rows.filter((d) => d.task.allocation.listing.organisation.type === 'RESTAURANT'), (d) => d.quantity);
@@ -139,7 +141,7 @@ export async function impactSummary(user, { days = 30, scope = 'all', interval =
   for (const r of [...lostInTransitRows, ...expiredRows]) addTo(bucket(r.at), 'lost', r.qty);
   for (const r of records) {
     const key = interval === 'week' ? weekLabel(r.date) : new Date(r.date).toISOString().slice(0, 10);
-    addTo(key, 'prevented', preventedServings(r));
+    addTo(key, 'prevented', preventedFor(r));
     if (r.wasted !== null && r.wasted !== undefined) {
       addTo(key, 'prepared', r.prepared ?? 0);
       addTo(key, 'wasted', r.wasted);

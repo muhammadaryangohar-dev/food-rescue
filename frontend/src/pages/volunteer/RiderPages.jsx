@@ -1,26 +1,68 @@
-// Food Rider screens (role VOLUNTEER), built for a phone held in one hand.
-import { useEffect, useRef, useState } from 'react';
+// Food Rider screens (role VOLUNTEER), built for a phone held in one hand, often outdoors:
+// big touch targets (48px or more), cards instead of tables, one clear next action.
+// Design v2: a gradient welcome banner, white cards with icon badges, chips for the facts a
+// rider scans (servings, route, pay, time) and calm entrance motion.
+import { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { Award, Bike, ChevronRight, MapPin, PackageSearch, RefreshCw, Route as RouteIcon } from 'lucide-react';
+import {
+  Award, BadgeCheck, Bike, Building2, Check, ChevronRight, Clock3, Globe2, HandHeart, ListChecks, MapPin, PackageSearch,
+  RefreshCw, Route as RouteIcon, ShieldCheck, Soup, Star, TriangleAlert, Wallet, X,
+} from 'lucide-react';
 import { reliabilityApi, riderApi, taskApi } from '../../api/index.js';
 import { useAuth } from '../../context/AuthContext.jsx';
+import { useT } from '../../context/PreferencesContext.jsx';
 import { useAction } from '../../context/ToastContext.jsx';
 import { useApi, useTitle } from '../../hooks/useApi.js';
 import { useLiveLocation } from '../../hooks/useLiveLocation.js';
 import { DOCUMENT_LABEL, ORG_TYPE_LABEL, VEHICLE_LABEL } from '../../lib/constants.js';
-import { date, dateTime, km, num, servings, time } from '../../lib/format.js';
-import { Async, Button, Checkbox, ConfirmDialog, EmptyState, Facts, Field, Modal, Notice, Panel, SearchInput, Select, Status, Tabs, Tag, Urgency, Pagination, usePages, cx } from '../../components/ui/index.jsx';
+import { date, dateTime, km, num, time } from '../../lib/format.js';
+import {
+  Async, Button, Checkbox, ConfirmDialog, CountUp, EmptyState, Facts, Field, Figures, Modal, Notice, Panel, ProgressSteps,
+  SearchInput, Status, Tabs, Tag, Urgency, Pagination, usePages, cx,
+} from '../../components/ui/index.jsx';
 import JourneyTrail from '../../components/domain/JourneyTrail.jsx';
 import LeafletMap from '../../components/domain/Map.jsx';
 import { Deadline, Reliability, VerificationNotice } from '../../components/domain/Common.jsx';
 import { Stars } from '../../components/domain/RatingPanel.jsx';
-import { Welcome } from '../../components/ui/dashboard.jsx';
+import { Avatar, Board, Columns, Shortcuts, Welcome, greeting } from '../../components/ui/dashboard.jsx';
 import { claimProblem, taskMarkers } from '../shared/TaskDetail.jsx';
 
-const Title = ({ children, action }) => (
+/** The heading of every rider screen: an icon badge, the title and one line of help. */
+export const Title = ({ children, description, action, icon: Icon }) => (
+  <header className="page-enter mb-6">
+    <div className="flex items-start justify-between gap-3">
+      <div className="flex min-w-0 items-start gap-3.5">
+        {Icon && <span className="icon-chip mt-0.5" data-tone="green"><Icon size={19} strokeWidth={2} aria-hidden /></span>}
+        <div className="min-w-0">
+          <h1 className="text-[1.55rem] leading-tight sm:text-[1.85rem]">{children}</h1>
+          {description && <p className="text-ink-soft mt-1.5 max-w-[60ch]">{description}</p>}
+        </div>
+      </div>
+      {action && <div className="shrink-0">{action}</div>}
+    </div>
+  </header>
+);
+
+/** "{n} servings" that reads well in both languages. */
+const useServings = () => {
+  const t = useT();
+  return (n) => (n === 1 ? t('1 serving') : t('{n} servings', { n: num(n) }));
+};
+
+/** A small rounded fact (distance, time) in a task card. */
+const Chip = ({ icon: Icon, children }) => (
+  <li className="bg-sand text-ink inline-flex min-w-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[0.8rem] font-medium">
+    <Icon size={14} className="text-green shrink-0" aria-hidden /><span className="min-w-0 truncate">{children}</span>
+  </li>
+);
+
+/** A section heading with an icon badge, used between the cards of a page. */
+const SectionHead = ({ id, icon: Icon, tone = 'green', children, extra }) => (
   <div className="mb-3 flex items-center justify-between gap-3">
-    <h1 className="text-[1.7rem] font-bold">{children}</h1>
-    {action}
+    <h2 id={id} className="flex items-center gap-2.5 text-[1.15rem]">
+      <span className="icon-chip sm" data-tone={tone}><Icon size={16} strokeWidth={2} aria-hidden /></span>{children}
+    </h2>
+    {extra}
   </div>
 );
 
@@ -30,148 +72,301 @@ const Title = ({ children, action }) => (
 // restaurant and NGO see it only during the rider's active task.
 export { useLiveLocation };
 
+// ---------------------------------------------------------------- task progress
+
+// The five moments a rider goes through. handoverStep comes from the server; the fallback
+// (status, arrival times, handovers) covers older task views that lack it.
+const REACHED = { GOING_TO_RESTAURANT: 1, AT_RESTAURANT: 2, GOING_TO_NGO: 3, AT_NGO: 4, DONE: 5 };
+function taskSteps(task, t) {
+  const labels = [t('Claimed'), t('Arrived at pickup'), t('Picked up'), t('Arrived at NGO'), t('Delivered')];
+  let reached = REACHED[task.handoverStep];
+  if (reached === undefined) {
+    const pickedUp = task.status === 'PICKED_UP' || task.handovers?.some((h) => h.type === 'PICKUP');
+    reached = task.status === 'DELIVERED' ? 5 : pickedUp ? (task.arrivedAtDropoffAt ? 4 : 3) : task.arrivedAtPickupAt ? 2 : task.status === 'OPEN' ? 0 : 1;
+  }
+  const ended = task.handoverStep === 'CANCELLED' || task.status === 'CANCELLED';
+  return labels.map((label, i) => ({ label, state: i < reached ? 'done' : i === reached ? (ended ? 'ended' : 'current') : 'next' }));
+}
+
+function TaskProgress({ task, className }) {
+  const t = useT();
+  return <ProgressSteps className={className} steps={taskSteps(task, t)} label={t('Task progress')} />;
+}
+
+/** The one thing the rider should do next on this task. */
+function nextAction(task, t) {
+  if (task.status === 'LOCKED') return t('Locked: see why');
+  if (task.handoverStep === 'AT_RESTAURANT') return t('Show pickup code');
+  if (task.handoverStep === 'AT_NGO') return t('Enter delivery code');
+  if (task.status === 'PICKED_UP') return t('Arrived at the NGO?');
+  return t('Arrived at the restaurant?');
+}
+
+// ---------------------------------------------------------------- status
+
+function StatusRow({ state, icon: Icon, title, children }) {
+  const look = {
+    done: ['bg-green text-cream', Check],
+    wait: ['bg-warn-soft text-warn', Clock3],
+    bad: ['bg-danger-soft text-danger', X],
+  }[state];
+  const Mark = look[1];
+  return (
+    <li className="flex items-center gap-3 py-3.5">
+      <span className="icon-chip" data-tone={state === 'bad' ? 'red' : state === 'wait' ? 'clay' : 'green'}><Icon size={18} strokeWidth={2} aria-hidden /></span>
+      <div className="min-w-0 flex-1">
+        <p className="font-semibold">{title}</p>
+        <div className="text-ink-soft text-sm">{children}</div>
+      </div>
+      <span className={cx('pop-in grid size-7 shrink-0 place-items-center rounded-full transition-colors duration-300', look[0])} aria-hidden><Mark size={15} /></span>
+    </li>
+  );
+}
+
 /** Where the rider stands: admin check, NGOs, missing documents, the next step (item 29). */
 function StatusCard() {
+  const t = useT();
   const query = useApi(() => riderApi.myStatus(), [], { poll: 60_000 });
   const st = query.data;
   if (!st) return null;
-  const tone = st.accountStatus === 'REJECTED' ? 'bad' : st.canWork ? 'good' : 'sand';
+  const admin = st.adminCheck.status === 'VERIFIED' ? 'done' : st.adminCheck.status === 'REJECTED' ? 'bad' : 'wait';
+  const title = st.canWork ? t('You can ride') : st.adminCheck.status !== 'VERIFIED' ? t('Waiting for the admin check') : t('Waiting for an NGO');
   return (
-    <Notice tone={tone} className="mt-3" title={st.canWork ? 'You can ride' : st.adminCheck.status !== 'VERIFIED' ? 'Waiting for the admin check' : 'Waiting for an NGO'}>
-      <p>{st.nextStep}</p>
-      <p className="mt-1 text-sm">Admin check: <strong>{st.adminCheck.status === 'VERIFIED' ? 'passed' : st.adminCheck.status === 'REJECTED' ? 'not passed' : 'waiting'}</strong>{st.adminCheck.reason ? ` (${st.adminCheck.reason})` : ''} · NGOs approved: <strong>{st.approvedNgos.length ? st.approvedNgos.map((n) => n.name).join(', ') : 'none yet'}</strong> · places used {st.places.used} of {st.places.max}</p>
-      {st.missingDocuments.length > 0 && <p className="mt-1 text-sm">Still needed: {st.missingDocuments.map((d) => DOCUMENT_LABEL[d] ?? 'Driving licence number').join(', ')}. <Link to="/rider/profile" className="font-bold underline">Add them in your profile</Link>.</p>}
-      {st.warnings.cancellations.level !== 'NONE' && <p className="mt-1 text-sm">Late cancellations: {st.warnings.cancellations.lateInWindow} in {st.warnings.cancellations.windowDays} days ({st.warnings.cancellations.level === 'BLOCKED' ? 'an NGO blocked you' : 'warning'}).</p>}
-      {st.canApply && st.approvedNgos.length === 0 && <Link to="/rider/organisations" className="btn btn-primary btn-sm mt-2">Apply to NGOs</Link>}
-    </Notice>
+    <section className={cx('panel fade-in overflow-hidden', st.accountStatus === 'REJECTED' && '!border-danger')} aria-label={t('Your status')}>
+      <header className="border-line flex items-center justify-between gap-3 border-b px-5 py-4">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="icon-chip sm" data-tone={st.canWork ? 'green' : st.accountStatus === 'REJECTED' ? 'red' : 'clay'}><ShieldCheck size={16} strokeWidth={2} aria-hidden /></span>
+          <div className="min-w-0">
+            <h2 className="text-[1.05rem]">{title}</h2>
+            {st.nextStep && <p className="text-ink-soft text-[0.83rem]">{st.nextStep}</p>}
+          </div>
+        </div>
+        {st.canWork ? <Tag tone="good">{t('Ready')}</Tag> : <Tag tone={st.accountStatus === 'REJECTED' ? 'bad' : 'warn'}>{t('Not yet')}</Tag>}
+      </header>
+      <div className="px-5 pb-4">
+        <ul className="divide-line divide-y">
+          <StatusRow state={admin} icon={ShieldCheck} title={t('Admin check')}>
+            {admin === 'done' ? t('Passed') : admin === 'bad' ? t('Not passed') : t('Waiting, usually within 24 hours')}
+            {st.adminCheck.reason ? ` (${st.adminCheck.reason})` : ''}
+          </StatusRow>
+          <StatusRow state={st.approvedNgos.length ? 'done' : 'wait'} icon={Building2} title={t('NGOs that approved you')}>
+            {st.approvedNgos.length ? st.approvedNgos.map((n) => n.name).join(', ') : t('None yet')}
+            {' · '}{t('places used {used} of {max}', { used: st.places.used, max: st.places.max })}
+          </StatusRow>
+        </ul>
+        {st.missingDocuments.length > 0 && (
+          <Notice tone="warn" className="mt-2" title={t('Still needed')}>
+            {st.missingDocuments.map((d) => t(DOCUMENT_LABEL[d] ?? 'Driving licence number')).join(', ')}.{' '}
+            <Link to="/rider/profile" className="font-bold underline">{t('Add them in your profile')}</Link>
+          </Notice>
+        )}
+        {st.warnings.cancellations.level !== 'NONE' && (
+          <Notice tone={st.warnings.cancellations.level === 'BLOCKED' ? 'bad' : 'warn'} className="mt-2">
+            {t('Late cancellations: {n} in {days} days', { n: st.warnings.cancellations.lateInWindow, days: st.warnings.cancellations.windowDays })}
+            {' '}({st.warnings.cancellations.level === 'BLOCKED' ? t('an NGO blocked you') : t('warning')})
+          </Notice>
+        )}
+        {st.canApply && st.approvedNgos.length === 0 && <Link to="/rider/organisations" className="btn btn-primary btn-lg mt-3 w-full sm:w-auto"><Building2 size={18} aria-hidden />{t('Apply to NGOs')}</Link>}
+      </div>
+    </section>
   );
 }
 
 // ---------------------------------------------------------------- availability
 
-function DutySwitch() {
+/** The on/off duty switch. hero: drawn in white for the green welcome banner. */
+function DutySwitch({ hero }) {
+  const t = useT();
   const { user, refresh } = useAuth();
   const on = !!user.volunteerProfile.onDuty;
   const [run, pending] = useAction();
-  const toggle = () => run(() => riderApi.setDuty(!on), { success: on ? 'You are off duty.' : 'You are on duty. You can claim tasks now.', onDone: refresh });
+  const blocked = !on && !user.volunteerProfile.conductAcceptedAt;
+  const toggle = () => run(() => riderApi.setDuty(!on), { success: on ? t('You are off duty.') : t('You are on duty. You can claim tasks now.'), onDone: refresh });
   return (
-    <div className={cx('panel p-5', on && '!border-green/25')}>
+    <div className={cx('transition-colors duration-300',
+      hero ? 'rounded-lg bg-white/10 p-4 ring-1 ring-white/15 backdrop-blur-sm' : cx('panel p-4 sm:p-5', on && '!border-green/40 !bg-green-soft'))}>
       <div className="flex items-center justify-between gap-4">
-        <div>
-          <p className="font-display flex items-center gap-2 text-lg font-semibold"><span aria-hidden className={cx('size-2 rounded-full', on ? 'bg-[#1d9a63]' : 'bg-[#9aa39c]')} />{on ? "You're on duty" : "You're off duty"}</p>
-          <p className="mt-1 text-sm">{on ? 'You get task alerts and can claim.' : 'Switch on to claim tasks and get alerts.'}</p>
+        <div className="min-w-0">
+          <p className={cx('font-display flex items-center gap-2.5 text-lg font-semibold', hero && 'text-white')}>
+            <span aria-hidden className="relative flex size-3">
+              {on && <span className={cx('absolute inline-flex size-full rounded-full opacity-60 motion-safe:animate-ping', hero ? 'bg-clay' : 'bg-green')} />}
+              <span className={cx('relative inline-flex size-3 rounded-full transition-colors duration-300', on ? (hero ? 'bg-clay' : 'bg-green') : (hero ? 'bg-white/50' : 'bg-ink-soft'))} />
+            </span>
+            {on ? t("You're on duty") : t("You're off duty")}
+          </p>
+          <p className={cx('mt-1 text-sm', hero ? 'text-white/75' : 'text-ink-soft')}>{on ? t('You get task alerts and can claim.') : t('Switch on to claim tasks and get alerts.')}</p>
         </div>
-        <button type="button" role="switch" aria-checked={on} aria-label="On duty" onClick={toggle} disabled={!!pending || (!on && !user.volunteerProfile.conductAcceptedAt)}
-          className={cx('relative h-11 w-20 shrink-0 cursor-pointer rounded-full border-2 transition-colors disabled:cursor-not-allowed disabled:opacity-60', on ? 'border-green bg-green' : 'border-ink-soft bg-white')}>
-          <span aria-hidden className={cx('absolute top-1 left-1 size-8 rounded-full transition-transform', on ? 'translate-x-9 bg-white' : 'bg-ink-soft')} />
+        <button type="button" role="switch" aria-checked={on} aria-label={t('On duty')} onClick={toggle} disabled={!!pending || blocked}
+          className={cx('relative h-12 w-[5.25rem] shrink-0 cursor-pointer rounded-full border-2 transition-colors duration-300 disabled:cursor-not-allowed disabled:opacity-60',
+            hero ? (on ? 'border-clay bg-clay' : 'border-white/40 bg-white/10') : (on ? 'border-green bg-green' : 'border-ink-soft bg-[var(--color-surface)]'))}>
+          <span aria-hidden className={cx('absolute top-1 left-1 size-9 rounded-full shadow transition-transform duration-300 ease-[var(--ease)]',
+            on ? 'translate-x-8' : '', hero ? (on ? 'bg-white' : 'bg-white/70') : (on ? 'bg-[var(--color-surface)]' : 'bg-ink-soft'))} />
         </button>
       </div>
-      {!user.volunteerProfile.conductAcceptedAt && <p className="mt-3 text-sm">Accept the code of conduct in <Link to="/rider/profile" className="font-bold underline">your profile</Link> first.</p>}
+      {blocked && <p className={cx('mt-3 text-sm', hero && 'text-white/85')}>{t('Accept the code of conduct first.')} <Link to="/rider/profile" className={cx('font-bold underline', hero && 'text-white')}>{t('Open your profile')}</Link></p>}
     </div>
   );
 }
 
 // ---------------------------------------------------------------- task and trip cards
 
-export function TaskCard({ task, action }) {
+export function TaskCard({ task, action, progress }) {
+  const t = useT();
+  const servings = useServings();
   const { listing, request } = task.allocation;
+  const fare = (task.fare?.estimateRs || task.fare?.rs) && (task.fare.rs ? `Rs ${num(task.fare.rs)}` : t('about Rs {rs}', { rs: num(task.fare.estimateRs) }));
   return (
-    <Panel className={cx(task.nearExpiry && '!border-2 !border-danger')}>
-      <div className="flex flex-wrap items-center gap-2">
-        <Urgency hoursLeft={task.hoursLeft} nearExpiry={task.nearExpiry} />
-        {task.fromYourOrganisation && <Tag tone="good">Your NGO</Tag>}
-        {task.fitsYourVehicle === false && <Tag tone="bad">Too big for your vehicle</Tag>}
-        {task.status !== 'OPEN' && <Status value={task.status} />}
-      </div>
-      <p className="font-display mt-2 text-xl font-bold">{servings(task.allocation.quantity)} · {listing.category?.name}</p>
-      <ol className="relative mt-3 space-y-3 border-l-2 border-dashed border-sand-deep pl-5">
-        <li><span aria-hidden className="absolute -left-[7px] mt-1.5 size-3 rounded-full bg-green" /><span className="block text-xs font-semibold text-ink-soft">Pickup</span><span className="font-semibold">{listing.organisation?.name}</span>, {listing.area}</li>
-        <li className="relative"><span aria-hidden className="absolute top-1.5 -left-[27px] size-3 rounded-full bg-clay-ink" /><span className="block text-xs font-semibold text-ink-soft">Drop-off</span><span className="font-semibold">{request.ngo.name}</span>, {request.ngo.area}</li>
-      </ol>
-      <p className="mt-3 text-sm text-ink-soft">
-        {task.distanceFromYouKm != null && `${km(task.distanceFromYouKm)} from you · `}{task.distanceKm !== null && `${km(task.distanceKm)} ${task.distanceSource === 'ROAD' ? 'by road' : 'apart'} · `}pick up by {dateTime(task.allocation.pickupDeadline)}{task.fare?.estimateRs ? ` · about Rs ${task.fare.estimateRs}` : ''}
-      </p>
-      <div className="mt-3 flex flex-wrap gap-2">
-        {action}
-        <Link className="btn btn-quiet flex-1" to={`/rider/tasks/${task.id}`}>Details <ChevronRight size={16} aria-hidden /></Link>
+    <Panel pad={false} className={cx('panel-link relative h-full overflow-hidden', task.nearExpiry && '!border-2 !border-danger', progress && !task.nearExpiry && '!border-green/35')}>
+      {progress && <span aria-hidden className="from-green to-clay absolute inset-x-0 top-0 h-1 bg-gradient-to-r" />}
+      <div className="p-4 sm:p-5">
+        <div className="flex items-start gap-3">
+          <span className="icon-chip" data-tone={task.nearExpiry ? 'red' : progress ? 'clay' : 'green'}><Soup size={19} strokeWidth={2} aria-hidden /></span>
+          <div className="min-w-0 flex-1">
+            <p className="font-display text-xl leading-tight font-bold">{servings(task.allocation.quantity)}</p>
+            <p className="text-ink-soft truncate text-sm">{listing.category?.name}</p>
+          </div>
+          {fare && (
+            <p className="bg-green-soft shrink-0 rounded-lg px-3 py-1.5 text-right">
+              <span className="text-ink-soft block text-[0.68rem] font-semibold tracking-wide uppercase">{t('Pay')}</span>
+              <span className="font-display text-green block font-bold tabular-nums">{fare}</span>
+            </p>
+          )}
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {progress && <span className="text-green-deep inline-flex items-center gap-1.5 text-[0.78rem] font-semibold"><span className="live-dot" aria-hidden />{t('In progress')}</span>}
+          <Urgency hoursLeft={task.hoursLeft} nearExpiry={task.nearExpiry} />
+          {task.fromYourOrganisation && <Tag tone="good">{t('Your NGO')}</Tag>}
+          {task.fitsYourVehicle === false && <Tag tone="bad">{t('Too big for your vehicle')}</Tag>}
+          {task.status !== 'OPEN' && <Status value={task.status} />}
+        </div>
+        <ol className="border-sand-deep relative mt-4 space-y-3 border-l-2 border-dashed pl-5">
+          <li className="relative"><span aria-hidden className="bg-green ring-green-soft absolute top-1.5 -left-[27px] size-3 rounded-full ring-4" /><span className="text-ink-soft block text-xs font-semibold tracking-wide uppercase">{t('Pickup')}</span><span className="font-semibold">{listing.organisation?.name}</span>, {listing.area}</li>
+          <li className="relative"><span aria-hidden className="bg-clay ring-clay-soft absolute top-1.5 -left-[27px] size-3 rounded-full ring-4" /><span className="text-ink-soft block text-xs font-semibold tracking-wide uppercase">{t('Drop-off')}</span><span className="font-semibold">{request.ngo.name}</span>, {request.ngo.area}</li>
+        </ol>
+        <ul className="mt-4 flex flex-wrap gap-2">
+          {task.distanceFromYouKm != null && <Chip icon={MapPin}>{t('{d} from you', { d: km(task.distanceFromYouKm) })}</Chip>}
+          {task.distanceKm != null && <Chip icon={RouteIcon}>{km(task.distanceKm)} {task.distanceSource === 'ROAD' ? t('by road') : t('apart')}</Chip>}
+          <Chip icon={Clock3}>{t('pick up by {time}', { time: dateTime(task.allocation.pickupDeadline) })}</Chip>
+        </ul>
+        {progress && <div className="bg-sand mt-4 rounded-lg px-2 py-3 sm:px-3"><TaskProgress task={task} /></div>}
+        <div className="mt-4 flex flex-wrap gap-2">
+          {action}
+          <Link className="btn btn-quiet btn-lg flex-1" to={`/rider/tasks/${task.id}`}>{t('Details')} <ChevronRight size={16} aria-hidden /></Link>
+        </div>
       </div>
     </Panel>
   );
 }
 
-function TripCard({ trip, onClaim, claiming, problem }) {
+/** Numbered stops joined by a line: pickups in green, the drop-off in orange. */
+function StopNumber({ stop }) {
   return (
-    <Panel className={cx(trip.nearExpiry && '!border-2 !border-danger')}>
-      <div className="flex flex-wrap items-center gap-2">
-        <Tag tone="info" icon={RouteIcon}>{trip.taskIds.length} pickups, 1 drop-off</Tag>
-        {trip.fullMeal && <Tag tone="active" icon={false}>Full meal</Tag>}
-        {trip.nearExpiry && <Tag tone="bad">Urgent food</Tag>}
-        {trip.fitsYourVehicle === false && <Tag tone="bad">Too big for your vehicle</Tag>}
+    <span className={cx('grid size-8 shrink-0 place-items-center rounded-full text-sm font-bold text-cream ring-4', stop.type === 'DROPOFF' ? 'bg-clay-ink ring-clay-soft' : 'bg-green ring-green-soft')}>{stop.order}</span>
+  );
+}
+
+function TripCard({ trip, onClaim, claiming, busy, problem }) {
+  const t = useT();
+  const servings = useServings();
+  return (
+    <Panel pad={false} className={cx('panel-link h-full overflow-hidden', trip.nearExpiry && '!border-2 !border-danger')}>
+      <div className="p-4 sm:p-5">
+        <div className="flex items-start gap-3">
+          <span className="icon-chip" data-tone="blue"><RouteIcon size={19} strokeWidth={2} aria-hidden /></span>
+          <div className="min-w-0 flex-1">
+            <p className="font-display text-xl leading-tight font-bold">{t('{servings} to {ngo}', { servings: servings(trip.totalServings), ngo: trip.ngo.name })}</p>
+            <p className="text-ink-soft mt-0.5 text-sm">{trip.categories.join(' + ')}</p>
+          </div>
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Tag tone="info" icon={RouteIcon}>{t('{n} pickups, 1 drop-off', { n: trip.taskIds.length })}</Tag>
+          {trip.fullMeal && <Tag tone="active" icon={false}>{t('Full meal')}</Tag>}
+          {trip.nearExpiry && <Tag tone="bad">{t('Urgent food')}</Tag>}
+          {trip.fitsYourVehicle === false && <Tag tone="bad">{t('Too big for your vehicle')}</Tag>}
+        </div>
+        {trip.totalKm !== null && <ul className="mt-3 flex flex-wrap gap-2"><Chip icon={Clock3}>{t('About {km} km, {min} min between stops', { km: trip.totalKm, min: trip.totalMinutes })}</Chip></ul>}
+        <ol className="stagger relative mt-4">
+          {trip.stops.map((s, i) => (
+            <li key={s.order} className="relative flex gap-3 pb-4 last:pb-0">
+              {i < trip.stops.length - 1 && <span aria-hidden className="bg-line absolute top-9 bottom-1 left-[15px] w-0.5 rounded-full" />}
+              <StopNumber stop={s} />
+              <div className="min-w-0 pt-0.5">
+                <p className="font-semibold">{s.type === 'DROPOFF' ? t('Drop off: {ngo}', { ngo: s.ngoName }) : s.donorName}</p>
+                <p className="text-ink-soft text-sm">{s.area}{s.type === 'PICKUP' && ` · ${s.servings} × ${s.category} · ${t('by {time}', { time: time(s.collectBy) })}`}{s.legKm > 0 && ` · ${t('{km} km on', { km: s.legKm })}`}</p>
+              </div>
+            </li>
+          ))}
+        </ol>
+        {problem && <Notice tone="warn" className="pop-in mt-3" role="alert">{problem}</Notice>}
+        <Button className="mt-5 w-full" size="lg" loading={claiming} disabled={busy || trip.fitsYourVehicle === false} onClick={onClaim}>{t('Claim whole trip')}</Button>
+        <p className="text-ink-soft mt-2 text-center text-sm">{t('All stops are claimed together, and you can hold no other task.')}</p>
       </div>
-      <p className="font-display mt-2 text-xl font-bold">{servings(trip.totalServings)} to {trip.ngo.name}</p>
-      <p className="text-sm text-ink-soft">{trip.categories.join(' + ')}</p>
-      {trip.totalKm !== null && <p className="text-sm text-ink-soft">About {trip.totalKm} km, {trip.totalMinutes} min between stops</p>}
-      <ol className="mt-3 divide-y divide-line border-y border-line">
-        {trip.stops.map((s) => (
-          <li key={s.order} className="flex gap-3 py-2.5">
-            <span className={cx('grid size-7 shrink-0 place-items-center rounded-full text-sm font-bold text-cream', s.type === 'DROPOFF' ? 'bg-clay-ink' : 'bg-green')}>{s.order}</span>
-            <div className="min-w-0">
-              <p className="font-semibold">{s.type === 'DROPOFF' ? `Drop off: ${s.ngoName}` : s.donorName}</p>
-              <p className="text-sm text-ink-soft">{s.area}{s.type === 'PICKUP' && ` · ${s.servings} × ${s.category} · by ${time(s.collectBy)}`}{s.legKm > 0 && ` · ${s.legKm} km on`}</p>
-            </div>
-          </li>
-        ))}
-      </ol>
-      {problem && <Notice tone="warn" className="mt-3" role="alert">{problem}</Notice>}
-      <Button className="mt-3 w-full" size="lg" loading={claiming} disabled={trip.fitsYourVehicle === false} onClick={onClaim}>Claim whole trip</Button>
-      <p className="mt-2 text-sm text-ink-soft">All stops are claimed together, and you can hold no other task.</p>
     </Panel>
   );
 }
 
 function ActiveTrip({ trip }) {
+  const t = useT();
+  const servings = useServings();
   const markers = [];
   const pickups = trip.stops.filter((s) => s.type === 'PICKUP');
-  pickups.forEach((s) => markers.push({ ...taskMarkers(s.task)[0], mark: String(s.order) }));
-  if (pickups[0]) markers.push({ ...taskMarkers(pickups[0].task)[1], mark: String(trip.stops.length) });
+  pickups.forEach((s) => markers.push({ ...taskMarkers(s.task, t)[0], mark: String(s.order) }));
+  if (pickups[0]) markers.push({ ...taskMarkers(pickups[0].task, t)[1], mark: String(trip.stops.length) });
   const next = pickups.find((s) => s.task.status !== 'PICKED_UP');
+  const pct = pickups.length ? Math.round((trip.pickedUp / pickups.length) * 100) : 0;
   return (
-    <Panel>
-      <div className="flex flex-wrap items-center gap-2">
-        <Tag tone="active" icon={RouteIcon}>Your trip</Tag>
-        {trip.fullMeal && <Tag tone="info" icon={false}>Full meal</Tag>}
-      </div>
-      <p className="font-display mt-2 text-xl font-bold">{servings(trip.totalServings)} to {trip.ngo.name}</p>
-      <p className="mb-3 text-sm text-ink-soft">{trip.pickedUp} of {pickups.length} pickups done</p>
-      <LeafletMap markers={markers} route height={360} label="Trip stops" />
-      <ol className="mt-3 space-y-2">
-        {trip.stops.map((s) => {
-          if (s.type === 'DROPOFF') {
+    <Panel pad={false} className="relative overflow-hidden !border-green/35">
+      <span aria-hidden className="from-green to-clay absolute inset-x-0 top-0 h-1 bg-gradient-to-r" />
+      <div className="p-4 sm:p-5">
+        <div className="flex items-start gap-3">
+          <span className="icon-chip" data-tone="clay"><RouteIcon size={19} strokeWidth={2} aria-hidden /></span>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-green-deep inline-flex items-center gap-1.5 text-[0.78rem] font-semibold"><span className="live-dot" aria-hidden />{t('Your trip')}</span>
+              {trip.fullMeal && <Tag tone="info" icon={false}>{t('Full meal')}</Tag>}
+            </div>
+            <p className="font-display mt-1 text-xl leading-tight font-bold">{t('{servings} to {ngo}', { servings: servings(trip.totalServings), ngo: trip.ngo.name })}</p>
+          </div>
+        </div>
+        <div className="mt-4 flex items-center justify-between gap-3 text-sm">
+          <span className="font-semibold">{t('{done} of {all} pickups done', { done: trip.pickedUp, all: pickups.length })}</span>
+          <span className="text-ink-soft tabular-nums">{pct}%</span>
+        </div>
+        <div className="bg-sand mt-2 mb-4 h-2.5 overflow-hidden rounded-full" aria-hidden><div className="steps-bar from-green to-clay h-full rounded-full bg-gradient-to-r" style={{ width: `${pct}%` }} /></div>
+        <div className="border-line overflow-hidden rounded-lg border"><LeafletMap markers={markers} route height={300} label={t('Trip stops')} /></div>
+        <ol className="stagger mt-4 grid gap-2">
+          {trip.stops.map((s) => {
+            if (s.type === 'DROPOFF') {
+              return (
+                <li key={s.order} className="border-sand-deep flex gap-3 rounded-lg border border-dashed p-3">
+                  <StopNumber stop={s} />
+                  <div className="min-w-0">
+                    <p className="font-semibold">{t('Drop off: {ngo}', { ngo: s.ngoName })}</p>
+                    <p className="text-sm">{s.address ? `${s.address}, ` : ''}{s.area}</p>
+                    {!next && <p className="text-green mt-1 text-sm font-semibold">{t('All collected. At the NGO, open each task and press "I have arrived" for its delivery code.')}</p>}
+                  </div>
+                </li>
+              );
+            }
+            const task = s.task;
+            const isNext = next?.order === s.order;
             return (
-              <li key={s.order} className="rounded-md border-2 border-line p-3">
-                <p className="font-semibold">{s.order}. Drop off: {s.ngoName}</p>
-                <p className="text-sm">{s.address ? `${s.address}, ` : ''}{s.area}</p>
-                {!next && <p className="mt-1 text-sm font-semibold text-green">All collected. At the NGO, open each task and press "I have arrived" for its delivery code.</p>}
+              <li key={s.order}>
+                <Link to={`/rider/tasks/${task.id}`} className={cx('flex min-h-14 items-center gap-3 rounded-lg border p-3 transition-colors duration-200', isNext ? 'border-green bg-green-soft ring-green-soft ring-2' : 'border-line hover:bg-sand')}>
+                  <StopNumber stop={s} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-semibold">{task.allocation.listing.organisation?.name}{isNext && ` (${t('next')})`}</span>
+                    <span className="block truncate text-sm">{task.allocation.listing.address ?? task.allocation.listing.area}</span>
+                    <span className="text-ink-soft block text-sm">{servings(task.allocation.quantity)}{task.status === 'CLAIMED' && task.claimDeadline && ` · ${t('by {time}', { time: time(task.claimDeadline) })}`}</span>
+                  </span>
+                  <Status value={task.status} label={task.status === 'PICKED_UP' ? t('Collected') : undefined} />
+                  <ChevronRight size={18} className="text-ink-soft shrink-0" aria-hidden />
+                </Link>
               </li>
             );
-          }
-          const t = s.task;
-          const isNext = next?.order === s.order;
-          return (
-            <li key={s.order}>
-              <Link to={`/rider/tasks/${t.id}`} className={cx('flex items-center gap-3 rounded-md border-2 p-3', isNext ? 'border-green bg-green-soft' : 'border-line')}>
-                <span className="min-w-0 flex-1">
-                  <span className="block font-semibold">{s.order}. {t.allocation.listing.organisation?.name}{isNext && ' (next)'}</span>
-                  <span className="block text-sm">{t.allocation.listing.address ?? t.allocation.listing.area}</span>
-                  <span className="block text-sm text-ink-soft">{servings(t.allocation.quantity)}{t.status === 'CLAIMED' && t.claimDeadline && ` · by ${time(t.claimDeadline)}`}</span>
-                </span>
-                <Status value={t.status} label={t.status === 'PICKED_UP' ? 'Collected' : undefined} />
-                <ChevronRight size={18} aria-hidden />
-              </Link>
-            </li>
-          );
-        })}
-      </ol>
+          })}
+        </ol>
+      </div>
     </Panel>
   );
 }
@@ -187,15 +382,19 @@ function useActiveWork() {
 }
 
 function ActiveWork({ query, emptyAction }) {
+  const t = useT();
   return (
-    <Async query={query} loadingLabel="Loading your tasks">
-      {(work) => (work.count === 0 ? <EmptyState compact icon={Bike} title="No active tasks" action={emptyAction}>Claimed tasks show here with their addresses and code entry.</EmptyState> : (
-        <div className="grid gap-3">
-          {work.routes.map((t) => <ActiveTrip key={t.ngoId} trip={t} />)}
-          {work.singles.map((t) => (
-            <div key={t.id}>
-              <TaskCard task={t} action={<Link className="btn btn-primary flex-[2]" to={`/rider/tasks/${t.id}`}>{t.status === 'LOCKED' ? 'Locked: see why' : t.handoverStep === 'AT_RESTAURANT' ? 'Show pickup code' : t.handoverStep === 'AT_NGO' ? 'Enter delivery code' : t.status === 'PICKED_UP' ? 'Arrived at the NGO?' : 'Arrived at the restaurant?'}</Link>} />
-              {t.status === 'CLAIMED' && t.claimDeadline && <p className="mt-1.5 px-1 text-sm"><Deadline at={t.claimDeadline} prefix="Claim runs out " /></p>}
+    <Async query={query} loadingLabel={t('Loading your tasks')}>
+      {(work) => (work.count === 0 ? (
+        <EmptyState compact icon={Bike} title={t('No active tasks')} action={emptyAction}
+          tips={[t('Claim a task on Find tasks.'), t('Its addresses, progress and codes then show here.')]} />
+      ) : (
+        <div className="stagger grid gap-4">
+          {work.routes.map((r) => <ActiveTrip key={r.ngoId} trip={r} />)}
+          {work.singles.map((task) => (
+            <div key={task.id}>
+              <TaskCard task={task} progress action={<Link className="btn btn-primary btn-lg flex-[2]" to={`/rider/tasks/${task.id}`}>{nextAction(task, t)}</Link>} />
+              {task.status === 'CLAIMED' && task.claimDeadline && <p className="mt-2 flex items-center gap-1.5 px-1 text-sm"><Clock3 size={14} className="text-ink-soft" aria-hidden /><Deadline at={task.claimDeadline} prefix={`${t('Claim runs out')} `} /></p>}
             </div>
           ))}
         </div>
@@ -204,57 +403,139 @@ function ActiveWork({ query, emptyAction }) {
   );
 }
 
+/** On a phone, the next step of the current task stays in reach above the tab bar. */
+function ContinueBar({ work }) {
+  const t = useT();
+  const data = work.data;
+  if (!data || data.count === 0) return null;
+  const task = data.singles[0];
+  const to = task ? `/rider/tasks/${task.id}` : '/rider/tasks';
+  const label = task ? nextAction(task, t) : t('Continue your trip');
+  return (
+    <>
+      <div className="h-20 md:hidden" aria-hidden />
+      <div className="pop-in border-line fixed inset-x-0 bottom-[calc(4.25rem+env(safe-area-inset-bottom,0px))] z-30 border-t bg-[var(--color-surface)]/95 px-4 py-2.5 shadow-[var(--shadow-lift)] backdrop-blur md:hidden">
+        <Link to={to} className="btn btn-primary btn-lg w-full"><span className="live-dot" aria-hidden />{label}<ChevronRight size={18} aria-hidden /></Link>
+      </div>
+    </>
+  );
+}
+
 // ---------------------------------------------------------------- home
 
+/** A few key numbers inside the green welcome banner. */
+function HeroNumbers({ items }) {
+  return (
+    <dl className="grid grid-cols-3 gap-2 sm:gap-3">
+      {items.map((x) => (
+        <div key={x.label} className="min-w-0 rounded-lg bg-white/10 px-2.5 py-2.5 ring-1 ring-white/15 sm:px-3.5">
+          <dt className="truncate text-[0.72rem] font-semibold text-white/70">{x.label}</dt>
+          <dd className="font-display mt-0.5 truncate text-[1.15rem] leading-tight font-bold text-white tabular-nums sm:text-[1.6rem]"><CountUp value={x.value} /></dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 export function RiderHome() {
-  useTitle('Rider home');
+  const t = useT();
+  useTitle(t('Rider home'));
   const { user } = useAuth();
   const work = useActiveWork();
   const available = useApi(() => taskApi.available(false), [], { poll: 40_000, enabled: user.verified });
   const record = useApi(() => riderApi.myRecord(), []);
-  const urgent = available.data?.filter((t) => t.nearExpiry).length ?? 0;
-  useLiveLocation(user.volunteerProfile.onDuty);
+  const earnings = useApi(() => riderApi.earnings(), []);
+  const urgent = available.data?.filter((x) => x.nearExpiry).length ?? 0;
+  const vp = user.volunteerProfile;
+  useLiveLocation(vp.onDuty);
 
+  const vehicle = t(VEHICLE_LABEL[vp.vehicleType] ?? 'Food Rider');
+  const current = work.data?.singles[0];
+  const busy = work.data?.count > 0;
+  const r = record.data;
   return (
     <>
-      <Welcome hello="Assalam-o-alaikum" title={user.name.split(' ')[0]} description={`${VEHICLE_LABEL[user.volunteerProfile.vehicleType] ?? 'Food Rider'}${user.volunteerProfile.maxServings ? ` · carries up to ${user.volunteerProfile.maxServings} servings` : ''}`} />
-      <StatusCard />
-      {user.verified && <div className="mt-3"><DutySwitch /></div>}
-      {record.data && record.data.warning !== 'NONE' && (
-        <Notice tone={record.data.warning === 'WARNING' ? 'warn' : 'bad'} className="mt-3" title={record.data.warning === 'SUSPENDED' ? 'You cannot claim new tasks' : record.data.warning === 'FINAL_WARNING' ? 'Final warning' : 'Warning'}>
-          You have {record.data.noShows} no-show(s). {record.data.warning === 'SUSPENDED' ? 'An administrator must reset this.' : 'Release tasks early if you cannot make it.'}
-        </Notice>
-      )}
+      <Welcome hello={`${t(greeting())}, ${user.name.split(' ')[0]}`} title={busy ? t('Food is on the move') : t('Ready to rescue some food?')}
+        description={vp.maxServings ? t('{vehicle} · carries up to {n} servings', { vehicle, n: vp.maxServings }) : vehicle}
+        actions={busy
+          ? <Link className="btn btn-primary btn-lg" to={current ? `/rider/tasks/${current.id}` : '/rider/tasks'}>{current ? nextAction(current, t) : t('Continue your trip')}<ChevronRight size={18} aria-hidden /></Link>
+          : user.verified && <Link className="btn btn-quiet btn-lg" to="/rider/available"><PackageSearch size={18} aria-hidden />{t('Find tasks')}</Link>}>
+        <div className={cx('grid gap-3', user.verified && 'lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] lg:items-stretch')}>
+          {user.verified && <DutySwitch hero />}
+          <HeroNumbers items={[
+            { label: t('Deliveries'), value: r ? num(r.deliveries) : '-' },
+            { label: t('Servings'), value: r ? num(r.servingsDelivered) : '-' },
+            { label: t('Earned (Rs)'), value: earnings.data ? num(earnings.data.totalRs) : '-' },
+          ]} />
+        </div>
+      </Welcome>
 
-      {record.data && (
-        <dl className="mt-3 grid grid-cols-3 gap-2 text-center">
-          {[['Deliveries', num(record.data.deliveries)], ['Servings', num(record.data.servingsDelivered)], ['On time', record.data.onTimeRate === null ? '-' : `${record.data.onTimeRate}%`]].map(([label, value]) => (
-            <div key={label} className="panel p-3"><dd className="font-display text-2xl font-extrabold">{value}</dd><dt className="text-ink-soft text-xs font-semibold">{label}</dt></div>
-          ))}
-        </dl>
-      )}
 
-      {user.verified && (
-        <Link to="/rider/available" className="panel hover:!border-green mt-3 flex items-center gap-4 p-4">
-          <span className="bg-green-soft text-green grid size-11 shrink-0 place-items-center rounded-md" aria-hidden><PackageSearch size={20} strokeWidth={1.8} /></span>
-          <span className="flex-1">
-            <span className="font-display block text-lg font-bold">{available.data ? `${available.data.length} task${available.data.length === 1 ? '' : 's'} from your NGOs` : 'Find tasks'}</span>
-            <span className="text-ink-soft text-sm">{urgent ? `${urgent} urgent: collect soon` : 'Single pickups and pooled trips'}</span>
-          </span>
-          <ChevronRight aria-hidden />
-        </Link>
-      )}
+      <Figures className="mb-6" items={[
+        user.verified && { label: t('Tasks for you'), value: available.data ? num(available.data.length) : '-', note: urgent ? t('{n} urgent: collect soon', { n: urgent }) : t('from the NGOs that approved you'), icon: PackageSearch, tone: urgent ? 'warn' : undefined },
+        { label: t('On time'), value: r ? (r.onTimeRate === null ? '-' : `${r.onTimeRate}%`) : '-', note: t('of your deliveries'), icon: Clock3, chip: 'blue' },
+        { label: t('Rating'), value: r?.ratings.average ?? '-', note: r ? t('{n} ratings', { n: r.ratings.count }) : '', icon: Star, chip: 'violet' },
+        { label: t('To be paid'), value: earnings.data ? `Rs ${num(earnings.data.unpaidRs)}` : '-', note: t('owed by your NGOs'), icon: Wallet, chip: 'clay' },
+      ]} />
 
-      <h2 className="mt-6 mb-3 text-xl font-bold">Your active work</h2>
-      <ActiveWork query={work} />
+      <Columns aside={(
+        <Shortcuts title={t('Quick links')} items={[
+          user.verified && {
+            to: '/rider/available', icon: PackageSearch, tone: 'green',
+            label: available.data ? t('{n} tasks from your NGOs', { n: available.data.length }) : t('Find tasks'),
+            hint: urgent ? t('{n} urgent: collect soon', { n: urgent }) : t('Single pickups and pooled trips'),
+          },
+          { to: '/rider/tasks', icon: ListChecks, tone: 'blue', label: t('My tasks'), hint: t('Active work and history') },
+          { to: '/rider/earnings', icon: Wallet, tone: 'clay', label: t('Earnings'), hint: earnings.data ? t('Rs {owed} still to be paid', { owed: num(earnings.data.unpaidRs) }) : t('Your rides and pay') },
+          { to: '/rider/organisations', icon: Building2, tone: 'violet', label: t('My NGOs'), hint: t('Apply to up to 3 NGOs') },
+          { to: '/rider/record', icon: Award, tone: 'green', label: t('My record'), hint: t('Badges, rating and reliability') },
+        ]} />
+      )}>
+        <StatusCard />
+        {r && r.warning !== 'NONE' && (
+          <Notice tone={r.warning === 'WARNING' ? 'warn' : 'bad'} title={r.warning === 'SUSPENDED' ? t('You cannot claim new tasks') : r.warning === 'FINAL_WARNING' ? t('Final warning') : t('Warning')}>
+            {t('You have {n} no-show(s).', { n: r.noShows })} {r.warning === 'SUSPENDED' ? t('An administrator must reset this.') : t('Release tasks early if you cannot make it.')}
+          </Notice>
+        )}
+        <section aria-labelledby="now">
+          <SectionHead id="now" icon={Bike} tone="clay" extra={busy && <Link to="/rider/tasks" className="link inline-flex min-h-12 items-center text-sm">{t('My tasks')}</Link>}>{t('Your task now')}</SectionHead>
+          <ActiveWork query={work} emptyAction={user.verified && <Link className="btn btn-primary btn-lg" to="/rider/available">{t('Find tasks')}</Link>} />
+        </section>
+      </Columns>
+      <ContinueBar work={work} />
     </>
   );
 }
 
 // ---------------------------------------------------------------- find tasks
 
+function NothingToClaim({ tab, all, onAll, user, status }) {
+  const t = useT();
+  const vp = user.volunteerProfile;
+  const ngos = status?.approvedNgos ?? [];
+  const tips = [
+    ngos.length
+      ? t('You only see tasks of the NGOs that approved you: {names}.', { names: ngos.map((n) => n.name).join(', ') })
+      : t('You only see tasks of NGOs that approved you, and none has approved you yet.'),
+    t('Tasks bigger than your vehicle ({n} servings) are shown but cannot be claimed.', { n: vp.maxServings ?? t('no limit') }),
+    !vp.onDuty && t('You are off duty. Go on duty above to claim tasks and get alerts.'),
+    !all && t('Pickups outside your work radius are hidden. Search everywhere to see them.'),
+    t('New tasks appear as restaurants post food. This list refreshes every 30 seconds.'),
+  ].filter(Boolean);
+  return (
+    <EmptyState icon={PackageSearch} title={tab === 'trips' ? t('No pooled trips right now') : t('No tasks right now')} tips={tips}
+      action={(
+        <div className="flex flex-col gap-2 sm:flex-row">
+          {!all && <Button size="lg" onClick={onAll}><Globe2 size={17} aria-hidden />{t('Search everywhere')}</Button>}
+          <Link to="/rider/organisations" className="btn btn-quiet btn-lg"><Building2 size={17} aria-hidden />{t('Apply to more NGOs')}</Link>
+        </div>
+      )} />
+  );
+}
+
 export function AvailableTasks() {
-  useTitle('Find tasks');
+  const t = useT();
+  useTitle(t('Find tasks'));
   const { user } = useAuth();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
@@ -263,46 +544,52 @@ export function AvailableTasks() {
   const [showMap, setShowMap] = useState(false);
   const tasks = useApi(() => taskApi.available(all), [all], { poll: 30_000, enabled: user.verified });
   const trips = useApi(() => taskApi.trips(all), [all], { poll: 30_000, enabled: user.verified });
+  const status = useApi(() => riderApi.myStatus(), [], { enabled: user.verified });
   const [problems, setProblems] = useState({});
   const [run, pending] = useAction();
   const current = tab === 'trips' ? trips : tasks;
   const reload = () => { tasks.reload(); trips.reload(); };
-  const failed = (key) => (error) => { setProblems((p) => ({ ...p, [key]: claimProblem(error) })); reload(); return true; };
+  const failed = (key) => (error) => { setProblems((p) => ({ ...p, [key]: claimProblem(error, t) })); reload(); return true; };
   useLiveLocation(user.volunteerProfile.onDuty);
 
-  const claim = (t) => run(() => taskApi.claim(t.id), { key: `t${t.id}`, success: 'Task claimed.', onDone: () => navigate(`/rider/tasks/${t.id}`), onError: failed(`t${t.id}`) });
-  const claimTrip = (trip) => run(() => taskApi.claimTrip(trip.ngoId, trip.taskIds), { key: `n${trip.taskIds[0]}`, success: 'Trip claimed. Your stops are in My tasks.', onDone: () => navigate('/rider/tasks'), onError: failed(`n${trip.taskIds[0]}`) });
+  const claim = (task) => run(() => taskApi.claim(task.id), { key: `t${task.id}`, success: t('Task claimed.'), onDone: () => navigate(`/rider/tasks/${task.id}`), onError: failed(`t${task.id}`) });
+  const claimTrip = (trip) => run(() => taskApi.claimTrip(trip.ngoId, trip.taskIds), { key: `n${trip.taskIds[0]}`, success: t('Trip claimed. Your stops are in My tasks.'), onDone: () => navigate('/rider/tasks'), onError: failed(`n${trip.taskIds[0]}`) });
 
   return (
     <>
-      <Title action={<Button variant="quiet" size="sm" onClick={reload}><RefreshCw size={15} aria-hidden />Refresh</Button>}>Find tasks</Title>
+      <Title icon={PackageSearch} description={t('Tasks from the NGOs that approved you. Claim one and go.')}
+        action={<Button variant="quiet" className="min-h-12" onClick={reload} aria-label={t('Refresh')}><RefreshCw size={17} aria-hidden /><span className="max-sm:sr-only">{t('Refresh')}</span></Button>}>
+        {t('Find tasks')}
+      </Title>
       <VerificationNotice />
       {user.verified && (
         <>
-          {!user.volunteerProfile.onDuty && <div className="mb-4"><DutySwitch /></div>}
-          <Tabs label="Kind of task" value={tab} onChange={(v) => setParams({ tab: v }, { replace: true })} options={[['single', 'Single tasks', tasks.data?.length], ['trips', 'Pooled trips', trips.data?.length]]} />
-          <Checkbox className="my-3" label="Show pickups outside my work radius too" checked={all} onChange={(e) => setAll(e.target.checked)} />
-          {tab === 'single' && tasks.data?.length > 0 && (
-            <>
-              <Button variant="quiet" size="sm" className="mb-3" onClick={() => setShowMap((s) => !s)} aria-expanded={showMap}><MapPin size={15} aria-hidden />{showMap ? 'Hide map' : 'See pickup areas on a map'}</Button>
-              {showMap && <div className="mb-3"><LeafletMap height={340} label="Pickup areas" markers={tasks.data.map((t) => ({ ...taskMarkers(t)[0], label: `${t.allocation.quantity} servings, ${t.allocation.listing.area}` }))} /></div>}
-            </>
+          {!user.volunteerProfile.onDuty && <div className="fade-in mb-4"><DutySwitch /></div>}
+          <div className="panel mb-4 grid gap-3 p-3 sm:p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <Tabs label={t('Kind of task')} value={tab} onChange={(v) => setParams({ tab: v }, { replace: true })} options={[['single', t('Single tasks'), tasks.data?.length], ['trips', t('Pooled trips'), trips.data?.length]]} />
+              {tab === 'single' && tasks.data?.length > 0 && (
+                <Button variant="quiet" className="min-h-12 max-sm:w-full" onClick={() => setShowMap((s) => !s)} aria-expanded={showMap}><MapPin size={16} aria-hidden />{showMap ? t('Hide map') : t('See pickup areas on a map')}</Button>
+              )}
+            </div>
+            <Checkbox className="border-line border-t pt-3" label={t('Show pickups outside my work radius too')} checked={all} onChange={(e) => setAll(e.target.checked)} />
+          </div>
+          {tab === 'single' && tasks.data?.length > 0 && showMap && (
+            <div className="fade-in border-line mb-4 overflow-hidden rounded-lg border shadow-[var(--shadow-card)]"><LeafletMap height={320} label={t('Pickup areas')} markers={tasks.data.map((x) => ({ ...taskMarkers(x, t)[0], label: `${x.allocation.quantity} ${t('servings')}, ${x.allocation.listing.area}` }))} /></div>
           )}
-          <Async query={current} loadingLabel="Looking for tasks">
+          <Async query={current} loadingLabel={t('Looking for tasks')}>
             {(rows) => (rows.length === 0 ? (
-              <EmptyState icon={PackageSearch} title={tab === 'trips' ? 'No pooled trips right now' : 'No tasks right now'} action={!all && <Button variant="quiet" onClick={() => setAll(true)}>Search everywhere</Button>}>
-                You see the tasks of the NGOs that approved you. Tasks bigger than your vehicle ({user.volunteerProfile.maxServings ?? 'no limit'} servings) are shown but cannot be claimed.
-              </EmptyState>
+              <NothingToClaim tab={tab} all={all} onAll={() => setAll(true)} user={user} status={status.data} />
             ) : (
-              <div className="grid gap-3">
+              <div className="stagger grid items-start gap-4 xl:grid-cols-2">
                 {tab === 'single'
-                  ? rows.map((t) => (
-                    <div key={t.id}>
-                      <TaskCard task={t} action={<Button className="flex-[2]" loading={pending === `t${t.id}`} disabled={t.fitsYourVehicle === false} onClick={() => claim(t)}>Claim</Button>} />
-                      {problems[`t${t.id}`] && <Notice tone="warn" className="mt-2" role="alert">{problems[`t${t.id}`]}</Notice>}
+                  ? rows.map((task) => (
+                    <div key={task.id} className="min-w-0">
+                      <TaskCard task={task} action={<Button className="flex-[2]" size="lg" loading={pending === `t${task.id}`} disabled={!!pending || task.fitsYourVehicle === false} onClick={() => claim(task)}>{t('Claim')}</Button>} />
+                      {problems[`t${task.id}`] && <Notice tone="warn" className="pop-in mt-2" role="alert">{problems[`t${task.id}`]}</Notice>}
                     </div>
                   ))
-                  : rows.map((trip) => <TripCard key={`${trip.ngoId}-${trip.taskIds[0]}`} trip={trip} claiming={pending === `n${trip.taskIds[0]}`} problem={problems[`n${trip.taskIds[0]}`]} onClaim={() => claimTrip(trip)} />)}
+                  : rows.map((trip) => <TripCard key={`${trip.ngoId}-${trip.taskIds[0]}`} trip={trip} claiming={pending === `n${trip.taskIds[0]}`} busy={!!pending} problem={problems[`n${trip.taskIds[0]}`]} onClaim={() => claimTrip(trip)} />)}
               </div>
             ))}
           </Async>
@@ -315,41 +602,53 @@ export function AvailableTasks() {
 // ---------------------------------------------------------------- my tasks
 
 function History() {
+  const t = useT();
+  const servings = useServings();
   const query = useApi(() => taskApi.mine('DELIVERED,CANCELLED'), []);
   const paging = usePages(query.data ?? [], 10);
   return (
-    <Async query={query} loadingLabel="Loading history">
-      {(rows) => (rows.length === 0 ? <EmptyState compact title="No finished tasks yet" /> : (
-        <div className="panel overflow-hidden">
-          <ul className="divide-y divide-line">
-            {paging.slice.map((t) => (
-              <li key={t.id}>
-                <Link to={`/rider/tasks/${t.id}`} className="block p-4 hover:bg-sand/50">
-                  <span className="flex justify-between gap-3"><span className="font-semibold">{servings(t.handovers.find((h) => h.type === 'DELIVERY')?.quantity ?? t.allocation.quantity)} to {t.allocation.request.ngo.name}</span><Status value={t.allocation.status} /></span>
-                  <span className="mt-1 block text-sm text-ink-soft">From {t.allocation.listing.organisation?.name} · {dateTime(t.updatedAt)}</span>
-                  <span className="mt-2 block"><JourneyTrail compact status={t.allocation.status} task={t} /></span>
+    <Async query={query} loadingLabel={t('Loading history')}>
+      {(rows) => (rows.length === 0 ? <EmptyState compact icon={ListChecks} title={t('No finished tasks yet')}>{t('Delivered and cancelled tasks are kept here.')}</EmptyState> : (
+        <>
+          <ul className="stagger grid gap-3 xl:grid-cols-2">
+            {paging.slice.map((task) => (
+              <li key={task.id} className="min-w-0">
+                <Link to={`/rider/tasks/${task.id}`} className="panel flex h-full gap-3.5 p-4">
+                  <span className="icon-chip" data-tone={task.status === 'DELIVERED' ? 'green' : 'red'}>{task.status === 'DELIVERED' ? <Check size={18} strokeWidth={2.2} aria-hidden /> : <X size={18} strokeWidth={2.2} aria-hidden />}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex flex-wrap items-start justify-between gap-2">
+                      <span className="font-semibold">{t('{servings} to {ngo}', { servings: servings(task.handovers.find((h) => h.type === 'DELIVERY')?.quantity ?? task.allocation.quantity), ngo: task.allocation.request.ngo.name })}</span>
+                      <Status value={task.allocation.status} />
+                    </span>
+                    <span className="text-ink-soft mt-1 block text-sm">{t('From {donor}', { donor: task.allocation.listing.organisation?.name })} · {dateTime(task.updatedAt)}{task.fare?.rs ? ` · Rs ${num(task.fare.rs)}` : ''}</span>
+                    <span className="mt-2 block"><JourneyTrail compact status={task.allocation.status} task={task} /></span>
+                  </span>
                 </Link>
               </li>
             ))}
           </ul>
-          <Pagination {...paging} onChange={paging.setPage} />
-        </div>
+          <div className="panel mt-3 overflow-hidden empty:hidden"><Pagination {...paging} onChange={paging.setPage} /></div>
+        </>
       ))}
     </Async>
   );
 }
 
 export function MyTasks() {
-  useTitle('My tasks');
+  const t = useT();
+  useTitle(t('My tasks'));
   const { user } = useAuth();
   const [tab, setTab] = useState('active');
   const work = useActiveWork();
   useLiveLocation(user.volunteerProfile.onDuty);
   return (
     <>
-      <Title>My tasks</Title>
-      <div className="mb-3"><Tabs value={tab} onChange={setTab} options={[['active', 'Active', work.data?.count], ['history', 'History']]} /></div>
-      {tab === 'active' ? <ActiveWork query={work} emptyAction={<Link className="btn btn-primary" to="/rider/available">Find tasks</Link>} /> : <History />}
+      <Title icon={ListChecks} description={t('Your claimed tasks, step by step, and what you have delivered.')}>{t('My tasks')}</Title>
+      <div className="mb-5"><Tabs label={t('Show')} value={tab} onChange={setTab} options={[['active', t('Active'), work.data?.count], ['history', t('History')]]} /></div>
+      {tab === 'active'
+        ? <ActiveWork query={work} emptyAction={<Link className="btn btn-primary btn-lg" to="/rider/available">{t('Find tasks')}</Link>} />
+        : <History />}
+      {tab === 'active' && <ContinueBar work={work} />}
     </>
   );
 }
@@ -357,14 +656,18 @@ export function MyTasks() {
 // ---------------------------------------------------------------- organisations
 
 function ApplyDialog({ organisation, onClose, onDone }) {
+  const t = useT();
   const [note, setNote] = useState('');
   const [run, pending] = useAction();
   return (
-    <Modal open onClose={onClose} title={`Apply to ${organisation.name}`}>
-      <form onSubmit={(e) => { e.preventDefault(); run(() => riderApi.apply(organisation.id, note.trim()), { success: 'Application sent.', onDone: async () => { onClose(); await onDone(); } }); }} className="grid gap-4">
-        <p className="text-ink-soft">The NGO checks your details and documents. When it approves you, it takes responsibility for you and you answer to it during deliveries. The NGO pays you per completed ride.</p>
-        <Field label="Note to the organisation" optional><textarea className="input" value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} /></Field>
-        <div className="flex justify-end gap-2"><Button variant="quiet" onClick={onClose}>Go back</Button><Button type="submit" loading={!!pending}>Send application</Button></div>
+    <Modal open onClose={onClose} title={t('Apply to {name}', { name: organisation.name })}>
+      <form onSubmit={(e) => { e.preventDefault(); run(() => riderApi.apply(organisation.id, note.trim()), { success: t('Application sent.'), onDone: async () => { onClose(); await onDone(); } }); }} className="grid gap-4">
+        <div className="bg-green-soft text-green-deep flex gap-3 rounded-lg p-3.5 text-[0.93rem]">
+          <HandHeart size={19} className="mt-0.5 shrink-0" aria-hidden />
+          <p>{t('The NGO checks your details and documents. When it approves you, it takes responsibility for you and you answer to it during deliveries. The NGO pays you per completed ride.')}</p>
+        </div>
+        <Field label={t('Note to the organisation')} optional><textarea className="input" value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} /></Field>
+        <div className="flex flex-wrap justify-end gap-2"><Button variant="quiet" size="lg" onClick={onClose}>{t('Go back')}</Button><Button type="submit" size="lg" loading={!!pending}>{t('Send application')}</Button></div>
       </form>
     </Modal>
   );
@@ -373,7 +676,8 @@ function ApplyDialog({ organisation, onClose, onDone }) {
 const SLOT = ['PENDING', 'APPROVED', 'SUSPENDED'];
 
 export function RiderOrganisations() {
-  useTitle('My NGOs');
+  const t = useT();
+  useTitle(t('My NGOs'));
   const { user, refresh } = useAuth();
   const [search, setSearch] = useState('');
   const applications = useApi(() => riderApi.applications(), [], { poll: 40_000 });
@@ -392,58 +696,80 @@ export function RiderOrganisations() {
 
   return (
     <>
-      <Title>My NGOs</Title>
-      {!adminChecked && <Notice tone="sand" className="mb-4" title="Admin check first">An administrator checks your CNIC, name, driving licence and vehicle papers (usually within 24 hours). After that you can apply to up to 3 NGOs. <Link to="/rider/profile" className="font-bold underline">Check your documents</Link>.</Notice>}
-      <h2 className="mb-2 text-xl font-bold">Your NGOs <span className="font-sans text-sm font-normal text-ink-soft">{used} of 3 places used</span></h2>
-      <Async query={applications}>
-        {(rows) => (rows.length === 0 ? <EmptyState compact title="No applications yet">Apply to up to 3 NGOs below. One approval lets you start.</EmptyState> : (
-          <ul className="panel divide-y divide-line">
-            {rows.map((a) => (
-              <li key={a.id} className="p-4">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div><p className="font-semibold">{a.organisation.name}</p><p className="text-sm text-ink-soft">{ORG_TYPE_LABEL[a.organisation.type]} · {a.organisation.area}</p></div>
-                  <Status value={a.status} label={a.status === 'REJECTED' ? 'Not accepted' : undefined} />
-                </div>
-                {a.decisionReason && <p className="mt-1 text-sm">Reason: {a.decisionReason}</p>}
-                {a.canApplyAgainFrom && <p className="mt-1 text-sm text-ink-soft">You can apply again from {date(a.canApplyAgainFrom)}.</p>}
-                <p className="mt-1 text-sm text-ink-soft">Applied {date(a.appliedAt)}</p>
-                {SLOT.includes(a.status) && <Button variant="quiet" size="sm" className="mt-2" onClick={() => setLeaving(a)}>{a.status === 'PENDING' ? 'Withdraw application' : 'Leave'}</Button>}
-              </li>
+      <Title icon={Building2} description={t('Apply to up to 3 NGOs. One approval is enough to start riding.')}>{t('My NGOs')}</Title>
+      {!adminChecked && (
+        <Notice tone="sand" className="mb-5" title={t('Admin check first')}>
+          {t('An administrator checks your CNIC, name, driving licence and vehicle papers (usually within 24 hours). After that you can apply to up to 3 NGOs.')}{' '}
+          <Link to="/rider/profile" className="font-bold underline">{t('Check your documents')}</Link>
+        </Notice>
+      )}
+      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">
+        <Board title={t('Your NGOs')} icon={HandHeart} action={<span className="text-ink-soft text-sm font-semibold tabular-nums">{t('{used} of 3 places used', { used })}</span>}>
+          <div className="mb-5 grid grid-cols-3 gap-2" aria-hidden>
+            {[0, 1, 2].map((i) => (
+              <span key={i} className={cx('grid h-11 place-items-center rounded-lg border text-sm font-bold transition-colors duration-500', i < used ? 'border-green bg-green text-cream' : 'border-sand-deep text-ink-soft border-dashed')}>
+                {i < used ? <Check size={17} /> : i + 1}
+              </span>
             ))}
-          </ul>
-        ))}
-      </Async>
-
-      <h2 className="mt-7 mb-2 text-xl font-bold">Apply to an NGO</h2>
-      {used >= 3 && <Notice tone="sand" className="mb-3">All 3 places are used. Leave or withdraw one to apply elsewhere.</Notice>}
-      <div className="mb-3 flex flex-wrap gap-2">
-        <SearchInput value={search} onChange={setSearch} placeholder="Search NGO name or area" />
-      </div>
-      <Async query={organisations}>
-        {() => (choices.length === 0 ? <EmptyState compact title="No NGOs match" /> : (
-          <div className="panel overflow-hidden">
-            <ul className="divide-y divide-line">
-              {paging.slice.map((o) => (
-                <li key={o.id} className="flex items-center justify-between gap-3 p-4">
-                  <div className="min-w-0"><p className="font-semibold">{o.name}</p><p className="text-sm text-ink-soft">{ORG_TYPE_LABEL[o.type]} · {o.area}</p></div>
-                  {(() => {
-                    const mine = taken.get(o.id);
-                    if (mine && SLOT.includes(mine.status)) return <Tag tone="info" icon={false}>{mine.status === 'PENDING' ? 'Already applied' : mine.status === 'APPROVED' ? 'Your NGO' : 'Blocked you'}</Tag>;
-                    if (mine?.canApplyAgainFrom) return <span className="text-ink-soft text-sm">Again from {date(mine.canApplyAgainFrom)}</span>;
-                    return <Button size="sm" disabled={!adminChecked || used >= 3 || user.volunteerProfile.approvalStatus === 'REJECTED' || !user.volunteerProfile.conductAcceptedAt} onClick={() => setApplyTo(o)}>Apply</Button>;
-                  })()}
-                </li>
-              ))}
-            </ul>
-            <Pagination {...paging} onChange={paging.setPage} />
           </div>
-        ))}
-      </Async>
+          <Async query={applications}>
+            {(rows) => (rows.length === 0 ? <EmptyState compact icon={Building2} title={t('No applications yet')}>{t('Apply to up to 3 NGOs below. One approval lets you start.')}</EmptyState> : (
+              <ul className="stagger grid gap-3">
+                {rows.map((a) => (
+                  <li key={a.id} className="border-line rounded-lg border p-4">
+                    <div className="flex items-start gap-3">
+                      <Avatar name={a.organisation.name} square />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0"><p className="font-semibold">{a.organisation.name}</p><p className="text-ink-soft text-sm">{t(ORG_TYPE_LABEL[a.organisation.type])} · {a.organisation.area}</p></div>
+                          <Status value={a.status} label={a.status === 'REJECTED' ? t('Not accepted') : undefined} />
+                        </div>
+                        {a.decisionReason && <p className="mt-1 text-sm">{t('Reason')}: {a.decisionReason}</p>}
+                        {a.canApplyAgainFrom && <p className="text-ink-soft mt-1 text-sm">{t('You can apply again from {date}.', { date: date(a.canApplyAgainFrom) })}</p>}
+                        <p className="text-ink-soft mt-1 text-sm">{t('Applied {date}', { date: date(a.appliedAt) })}</p>
+                        {SLOT.includes(a.status) && <Button variant="quiet" className="mt-3 min-h-12" onClick={() => setLeaving(a)}>{a.status === 'PENDING' ? t('Withdraw application') : t('Leave')}</Button>}
+                      </div>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            ))}
+          </Async>
+        </Board>
+
+        <Board title={t('Apply to an NGO')} icon={Building2} tone="blue" pad={false}>
+          <div className="border-line grid gap-3 border-b p-4">
+            {used >= 3 && <Notice tone="sand">{t('All 3 places are used. Leave or withdraw one to apply elsewhere.')}</Notice>}
+            <SearchInput value={search} onChange={setSearch} placeholder={t('Search NGO name or area')} label={t('Search')} />
+          </div>
+          <Async query={organisations}>
+            {() => (choices.length === 0 ? <div className="p-4"><EmptyState compact icon={Building2} title={t('No NGOs match')}>{t('Try another name or area.')}</EmptyState></div> : (
+              <>
+                <ul className="divide-line stagger divide-y">
+                  {paging.slice.map((o) => (
+                    <li key={o.id} className="hover:bg-sand flex items-center gap-3 px-4 py-3.5 transition-colors duration-200">
+                      <Avatar name={o.name} square />
+                      <div className="min-w-0 flex-1"><p className="font-semibold">{o.name}</p><p className="text-ink-soft text-sm">{t(ORG_TYPE_LABEL[o.type])} · {o.area}</p></div>
+                      {(() => {
+                        const mine = taken.get(o.id);
+                        if (mine && SLOT.includes(mine.status)) return <Tag tone="info" icon={false} className="shrink-0">{mine.status === 'PENDING' ? t('Already applied') : mine.status === 'APPROVED' ? t('Your NGO') : t('Blocked you')}</Tag>;
+                        if (mine?.canApplyAgainFrom) return <span className="text-ink-soft shrink-0 text-sm">{t('Again from {date}', { date: date(mine.canApplyAgainFrom) })}</span>;
+                        return <Button className="min-h-12 shrink-0" disabled={!adminChecked || used >= 3 || user.volunteerProfile.approvalStatus === 'REJECTED' || !user.volunteerProfile.conductAcceptedAt} onClick={() => setApplyTo(o)}>{t('Apply')}</Button>;
+                      })()}
+                    </li>
+                  ))}
+                </ul>
+                <Pagination {...paging} onChange={paging.setPage} />
+              </>
+            ))}
+          </Async>
+        </Board>
+      </div>
       {applyTo && <ApplyDialog organisation={applyTo} onClose={() => setApplyTo(null)} onDone={reload} />}
-      <ConfirmDialog open={!!leaving} onClose={() => setLeaving(null)} title={leaving?.status === 'PENDING' ? 'Withdraw this application?' : 'Leave this organisation?'} confirmLabel={leaving?.status === 'PENDING' ? 'Withdraw' : 'Leave'} danger pending={!!pending}
-        onConfirm={() => run(() => riderApi.leave(leaving.id), { success: 'Done.', onDone: reload })}>
-        {leaving?.status === 'APPROVED' && 'If this is your only approval, you will not be able to claim tasks until another organisation approves you.'}
-        {leaving?.status === 'SUSPENDED' && 'Leaving while suspended still means you must wait before applying again.'}
+      <ConfirmDialog open={!!leaving} onClose={() => setLeaving(null)} title={leaving?.status === 'PENDING' ? t('Withdraw this application?') : t('Leave this organisation?')} confirmLabel={leaving?.status === 'PENDING' ? t('Withdraw') : t('Leave')} danger pending={!!pending}
+        onConfirm={() => run(() => riderApi.leave(leaving.id), { success: t('Done.'), onDone: reload })}>
+        {leaving?.status === 'APPROVED' && t('If this is your only approval, you will not be able to claim tasks until another organisation approves you.')}
+        {leaving?.status === 'SUSPENDED' && t('Leaving while suspended still means you must wait before applying again.')}
       </ConfirmDialog>
     </>
   );
@@ -451,68 +777,80 @@ export function RiderOrganisations() {
 
 // ---------------------------------------------------------------- record
 
+/** Badges as round medals that pop in one after another. */
+export function BadgeShelf({ badges }) {
+  const t = useT();
+  if (!badges?.length) return <p className="text-ink-soft">{t('Your first delivery earns your first badge.')}</p>;
+  return (
+    <ul className="stagger grid grid-cols-2 gap-4 sm:grid-cols-3">
+      {badges.map((b) => (
+        <li key={b.code} className="group flex flex-col items-center gap-2 text-center">
+          <span className="from-clay to-clay-soft text-ink ring-clay-soft grid size-16 place-items-center rounded-full bg-gradient-to-br shadow-[var(--shadow-card)] ring-4 transition-transform duration-300 group-hover:-translate-y-0.5 group-hover:scale-105" aria-hidden><Award size={28} /></span>
+          <span className="text-sm font-semibold">{b.label}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function RiderRecord() {
-  useTitle('My record');
+  const t = useT();
+  useTitle(t('My record'));
   const query = useApi(() => riderApi.myRecord(), []);
   const reliability = useApi(() => reliabilityApi.mine(), []);
   const earnings = useApi(() => riderApi.earnings(), []);
   return (
     <>
-      <Title>My record</Title>
+      <Title icon={Award} description={t('Every delivery you make builds your record. NGOs see it when you apply.')}>{t('My record')}</Title>
       <Async query={query}>
         {(r) => (
-          <div className="grid gap-4">
+          <div className="stagger grid items-start gap-4 lg:grid-cols-2">
+            <Figures className="lg:col-span-2" items={[
+              { label: t('Deliveries'), value: num(r.deliveries), icon: Bike },
+              { label: t('Servings delivered'), value: num(r.servingsDelivered), icon: PackageSearch },
+              { label: t('On time'), value: r.onTimeRate === null ? '-' : `${r.onTimeRate}%`, icon: Clock3 },
+            ]} />
             <Panel>
-              <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-lg font-bold">{r.name}</h2><Status value={r.warning} /></div>
-              <Facts className="mt-3 !grid-cols-2" items={[
-                ['Deliveries', num(r.deliveries)], ['Servings delivered', num(r.servingsDelivered)], ['On time', r.onTimeRate === null ? 'No history yet' : `${r.onTimeRate}%`],
-                ['Late or failed', r.lateDeliveries], ['Lost on the way', r.lostInTransit], ['Quality rejections', r.qualityRejections], ['No-shows', r.noShows],
-                ['Vehicle', r.vehicleType && VEHICLE_LABEL[r.vehicleType]], ['Carries', r.maxServings && `${r.maxServings} servings`],
+              <div className="flex items-center gap-3.5">
+                <Avatar name={r.name} size="lg" />
+                <div className="min-w-0 flex-1"><h2 className="truncate text-lg">{r.name}</h2><p className="text-ink-soft text-sm">{t('Food Rider')}</p></div>
+                <Status value={r.warning} />
+              </div>
+              <Facts className="border-line mt-4 !grid-cols-2 border-t pt-4" items={[
+                [t('Late or failed'), r.lateDeliveries], [t('Lost on the way'), r.lostInTransit], [t('Quality rejections'), r.qualityRejections], [t('No-shows'), r.noShows],
+                [t('Vehicle'), r.vehicleType && t(VEHICLE_LABEL[r.vehicleType])], [t('Carries'), r.maxServings && t('{n} servings', { n: r.maxServings })],
               ]} />
             </Panel>
-            <Panel>
-              <h2 className="text-lg font-bold">Rating</h2>
+            <Board title={t('Rating')} icon={Star} tone="violet">
               {r.ratings.average === null
-                ? <p className="mt-1">Your average appears after {r.ratings.shownFrom} ratings. You have {r.ratings.count}.</p>
-                : <p className="mt-1 flex items-center gap-3"><span className="font-display text-4xl font-bold">{r.ratings.average}</span><span><Stars value={r.ratings.average} /><span className="block text-sm text-ink-soft">{r.ratings.count} ratings</span></span></p>}
-            </Panel>
-            <Panel>
-              <h2 className="mb-3 text-lg font-bold">Badges</h2>
-              {r.badges.length === 0 ? <p className="text-ink-soft">Your first delivery earns your first badge.</p> : (
-                <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                  {r.badges.map((b) => (
-                    <li key={b.code} className="flex flex-col items-center gap-2 text-center">
-                      <span className="grid size-16 place-items-center rounded-full bg-clay text-ink" aria-hidden><Award size={28} /></span>
-                      <span className="text-sm font-semibold">{b.label}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </Panel>
+                ? <p>{t('Your average appears after {n} ratings. You have {count}.', { n: r.ratings.shownFrom, count: r.ratings.count })}</p>
+                : <p className="flex items-center gap-4"><span className="font-display text-5xl leading-none font-bold">{r.ratings.average}</span><span><Stars value={r.ratings.average} /><span className="text-ink-soft block text-sm">{t('{n} ratings', { n: r.ratings.count })}</span></span></p>}
+            </Board>
+            <Board title={t('Badges')} icon={BadgeCheck}>
+              <BadgeShelf badges={r.badges} />
+            </Board>
             <Reliability data={reliability.data} />
             {earnings.data && (
-              <Panel>
-                <h2 className="text-lg font-bold">Pay per ride</h2>
-                <p className="mt-1">Total Rs {num(earnings.data.totalRs)} · still to be paid Rs {num(earnings.data.unpaidRs)}</p>
-                <p className="text-ink-soft text-sm">{earnings.data.fareTable.map((x) => (x.toKm ? `${x.fromKm}-${x.toKm} km Rs ${x.rs}` : `over ${x.fromKm} km Rs ${x.rs} + Rs ${x.perExtraKm}/km`)).join(' · ')}. Paid by your NGO for every completed delivery.</p>
-                {earnings.data.rides.length > 0 && (
-                  <ul className="mt-2 divide-y divide-line text-sm">{earnings.data.rides.slice(0, 8).map((x) => <li key={x.taskId} className="flex justify-between gap-3 py-1.5"><span>{x.from} → {x.ngo} · {km(x.distanceKm)}</span><span>Rs {x.fareRs} {x.paid ? '(paid)' : ''}</span></li>)}</ul>
-                )}
-              </Panel>
+              <Link to="/rider/earnings" className="panel panel-pad group flex items-center gap-4 lg:col-span-2">
+                <span className="icon-chip !size-12" data-tone="clay"><Wallet size={22} strokeWidth={1.9} aria-hidden /></span>
+                <span className="min-w-0 flex-1">
+                  <span className="font-display block text-lg font-semibold">{t('Earned Rs {total}', { total: num(earnings.data.totalRs) })}</span>
+                  <span className="text-ink-soft block text-sm">{t('Rs {owed} still to be paid · {n} rides', { owed: num(earnings.data.unpaidRs), n: earnings.data.rides.length })}</span>
+                </span>
+                <span className="link inline-flex shrink-0 items-center gap-1 text-sm">{t('See earnings')}<ChevronRight size={15} className="transition-transform duration-200 group-hover:translate-x-0.5" aria-hidden /></span>
+              </Link>
             )}
-            <Panel>
-              <h2 className="text-lg font-bold">Cancellations</h2>
-              <p className="mt-1">{r.cancellations.lateInWindow} late in the last {r.cancellations.windowDays} days <Status value={r.cancellations.level} /></p>
-              <p className="text-ink-soft text-sm">{r.cancellations.rule}</p>
-              {r.shortfalls?.length > 0 && <p className="mt-2 text-sm">Deliveries where less food arrived than was picked up: {r.shortfalls.length}. Your NGO and the admin can see the reasons.</p>}
-            </Panel>
-            <Panel>
-              <div className="flex items-center justify-between gap-2"><h2 className="text-lg font-bold">Your NGOs</h2><Link to="/rider/organisations" className="link text-sm">Manage</Link></div>
-              {r.organisations.length === 0 ? <p className="mt-2 text-ink-soft">Not approved by any NGO yet.</p> : (
-                <ul className="mt-2 divide-y divide-line">{r.organisations.map((o) => <li key={o.id} className="flex justify-between gap-3 py-2"><span>{o.name}</span><Status value={o.status} /></li>)}</ul>
+            <Board title={t('Cancellations')} icon={TriangleAlert} tone="clay">
+              <p className="flex flex-wrap items-center gap-2">{t('{n} late in the last {days} days', { n: r.cancellations.lateInWindow, days: r.cancellations.windowDays })} <Status value={r.cancellations.level} /></p>
+              <p className="text-ink-soft mt-1 text-sm">{r.cancellations.rule}</p>
+              {r.shortfalls?.length > 0 && <p className="mt-2 text-sm">{t('Deliveries where less food arrived than was picked up: {n}. Your NGO and the admin can see the reasons.', { n: r.shortfalls.length })}</p>}
+            </Board>
+            <Board title={t('Your NGOs')} icon={Building2} tone="blue" pad={false} action={<Link to="/rider/organisations" className="link inline-flex min-h-12 items-center text-sm">{t('Manage')}</Link>}>
+              {r.organisations.length === 0 ? <p className="text-ink-soft p-5">{t('Not approved by any NGO yet.')}</p> : (
+                <ul className="divide-line divide-y">{r.organisations.map((o) => <li key={o.id} className="flex items-center gap-3 px-5 py-3"><Avatar name={o.name} size="sm" square /><span className="min-w-0 flex-1 truncate">{o.name}</span><Status value={o.status} /></li>)}</ul>
               )}
-            </Panel>
-            <Link to="/rider/reports" className="link justify-self-start">Reports you have sent</Link>
+            </Board>
+            <Link to="/rider/reports" className="link inline-flex min-h-12 items-center justify-self-start lg:col-span-2">{t('Reports you have sent')}</Link>
           </div>
         )}
       </Async>

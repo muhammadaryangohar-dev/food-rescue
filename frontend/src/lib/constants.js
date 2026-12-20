@@ -42,6 +42,7 @@ export const EXCEPTION_KIND_LABEL = {
   GOOD_WEATHER: 'Good weather',
   BAD_WEATHER: 'Bad weather',
   LOCAL_EVENT: 'Local event nearby',
+  RAMADAN: 'Ramadan',
   OTHER: 'Other',
 };
 

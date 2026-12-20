@@ -150,7 +150,7 @@ router.post(
 );
 router.post(
   '/allocations',
-  validate({ body: z.object({ listingId: z.number().int().positive(), requestId: z.number().int().positive(), quantity: z.number().int().positive(), explanation: z.string().max(300).optional() }) }),
+  validate({ body: z.object({ listingId: z.number().int().positive(), requestId: z.number().int().positive(), quantity: z.number().int().positive().max(100000), explanation: z.string().trim().max(300).optional() }) }),
   async (req, res) => {
     res.status(201).json({ allocation: await admin.manualAllocation(req.user, req.body) });
   },

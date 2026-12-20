@@ -30,6 +30,8 @@ How one run works:
 | POST | `/food/records/plan` | `{ foodItemId, date, planned }` | Today or up to 7 days ahead. Saves the forecast shown. **Plan and forecast shown are then locked** (409 `PLAN_LOCKED`) |
 | PATCH | `/food/records/actuals` | `{ foodItemId, date, prepared?, sold?, wasted?, wasteReason?, soldOut? }` | On or after the day, up to 2 days later. Wasted defaults to prepared minus sold |
 | GET | `/food/records` | `?from&to&foodItemId` | Records with `warning`, `prevented`, `wasteRatio` |
+
+Since 2026-12-20 the forecast also handles growth, sold-out days, unusual days, bookings, extra batches, new dishes and Ramadan on top of this weekday base (which is unchanged). See `README.md`, "When the number of customers changes".
 | GET | `/food/summary` | `?days=28` | Totals, per item, per week. `donated` = rescued servings of food prepared that day; `netWasted = wasted − donated`; the waste ratio uses `netWasted` |
 
 - Forecast: weighted average of sold on the same weekday over the last 4 weeks, weights 4/3/2/1 (newest first). Sold-out days are left out when at least 2 other weeks remain. With fewer than 2 weeks of history there is no forecast.

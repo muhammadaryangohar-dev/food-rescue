@@ -5,22 +5,29 @@ import { authenticate, requireRole, requireVerified } from '../../middleware/aut
 import { validate } from '../../middleware/validate.js';
 import * as service from './event.service.js';
 
-const datetime = z.coerce.date({ invalid_type_error: 'Enter a valid date and time' });
+// Strings and dates only: z.coerce would turn null or 0 into 1 January 1970
+const datetime = z.preprocess((v) => (typeof v === 'string' || v instanceof Date ? v : undefined), z.coerce.date({ invalid_type_error: 'Enter a valid date and time', required_error: 'Enter a valid date and time' }));
+// An event is planned for now or later (up to a year); an event that started earlier today can
+// still be entered, so its leftovers can be listed straight away
+const eventDate = datetime.refine((d) => d >= new Date(Date.now() - 12 * 3_600_000), 'The event date cannot be in the past').refine((d) => d <= new Date(Date.now() + 366 * 86_400_000), 'Events can be planned at most a year ahead');
+const words = (label, min, max) => z.string().trim().min(min, `${label} is too short`).max(max).refine((t) => (t.match(/\p{L}/gu) ?? []).length >= 2, `${label} must contain letters`);
 const idParams = z.object({ id: z.coerce.number().int().positive() });
 const plans = z.array(z.object({ foodItemId: z.number().int().positive(), plannedServings: z.number().int().min(1).max(100000) })).max(50);
 
 const EVENT_TYPE_VALUES = ['MEHNDI', 'BARAAT', 'WALIMA', 'NIKAH', 'ENGAGEMENT', 'BIRTHDAY', 'AQIQA', 'CORPORATE', 'CONFERENCE', 'EDUCATIONAL', 'GOVERNMENT', 'RELIGIOUS', 'CHARITY', 'OTHER'];
 const eventFields = {
-  name: z.string().trim().min(3).max(120),
+  name: words('The event name', 3, 120),
   eventType: z.enum(EVENT_TYPE_VALUES, { errorMap: () => ({ message: 'Choose the kind of event' }) }).optional(),
-  date: datetime,
-  venue: z.string().trim().min(3).max(200),
+  date: eventDate,
+  venue: words('The venue', 3, 200),
   expectedGuests: z.number().int().min(1).max(100000),
   servingsPerGuest: z.number().min(0.1).max(10).default(1),
 };
 const createSchema = z.object({ ...eventFields, plans: plans.default([]), useSuggestedMenu: z.boolean().optional() }).strict();
+// Editing: the date rule is checked in the service, only when the date really changes (an event
+// can still be corrected the day after; the form sends its unchanged date too)
 const updateSchema = z
-  .object({ ...eventFields, servingsPerGuest: eventFields.servingsPerGuest.optional(), plans })
+  .object({ ...eventFields, date: datetime.refine((d) => d <= new Date(Date.now() + 366 * 86_400_000), 'Events can be planned at most a year ahead'), servingsPerGuest: eventFields.servingsPerGuest.optional(), plans })
   .partial()
   .strict()
   .refine((d) => Object.keys(d).length > 0, 'Nothing to update');
@@ -31,7 +38,7 @@ const leftoversSchema = z.object({
     .array(
       z.object({
         categoryId: z.number().int().positive(),
-        description: z.string().trim().min(3).max(500),
+        description: words('The description', 3, 500),
         quantity: z.number().int().min(1).max(100000),
         preparedAt: datetime.optional(),
         safeUntil: datetime.optional(),

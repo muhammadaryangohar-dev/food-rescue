@@ -20,6 +20,10 @@ export const publicApi = {
   categories: (forWho) => get('/categories', forWho ? { for: forWho } : undefined).then(pick('categories')),
   ngos: (query) => get('/ngos', query),
   restaurants: (query) => get('/public/restaurants', query),
+  // Food Rescue Partners: donating restaurants that chose to be listed
+  partners: (query) => get('/public/partners', query),
+  // Latest delivered rescues for the live ticker (names only for listed partners / directory NGOs)
+  activity: (limit) => get('/public/activity', limit ? { limit } : undefined).then(pick('activity')),
   fares: () => get('/public/fares').then(pick('fares')),
   reasons: () => get('/public/reasons'),
 };
@@ -142,6 +146,10 @@ export const foodApi = {
   exceptions: (query) => get('/food/exceptions', query),
   addException: (body) => post('/food/exceptions', body).then(pick('exception')),
   removeException: (id) => request('DELETE', `/food/exceptions/${id}`),
+  addExtra: (body) => post('/food/records/extra', body),
+  bookings: (query) => get('/food/bookings', query),
+  addBooking: (body) => post('/food/bookings', body),
+  removeBooking: (id) => request('DELETE', `/food/bookings/${id}`),
 };
 
 export const eventApi = {
