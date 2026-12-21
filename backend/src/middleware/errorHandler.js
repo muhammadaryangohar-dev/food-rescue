@@ -48,6 +48,9 @@ export function errorHandler(err, req, res, _next) {
     return res.status(400).json({ error: { code: 'CONSTRAINT_VIOLATION', message: `Data rule violated${name ? ` (${name})` : ''}` } });
   }
 
+  if (err.type === 'entity.too.large') {
+    return res.status(413).json({ error: { code: 'TOO_LARGE', message: 'This request is too large. Pictures must be 3 MB or smaller.' } });
+  }
   if (err.type === 'entity.parse.failed') {
     return res.status(400).json({ error: { code: 'BAD_JSON', message: 'Request body is not valid JSON' } });
   }

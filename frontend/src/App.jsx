@@ -14,7 +14,21 @@ import NotFound from './pages/public/NotFound.jsx';
 import AuthStage from './pages/auth/AuthStage.jsx';
 
 // Signed-in pages are loaded when first visited, per role
-const from = (load, name) => lazy(() => load().then((m) => ({ default: name ? m[name] : m.default })));
+// After a new version is deployed, an open tab still asks for the OLD page files, which no
+// longer exist. Reload once to get the new version instead of showing an error.
+const RELOADED = 'fr-reloaded-for-update';
+const loadPage = (load) => load().then(
+  (m) => { sessionStorage.removeItem(RELOADED); return m; },
+  (err) => {
+    if (!sessionStorage.getItem(RELOADED)) {
+      sessionStorage.setItem(RELOADED, '1');
+      window.location.reload();
+      return new Promise(() => {}); // the page is reloading
+    }
+    throw err;
+  },
+);
+const from = (load, name) => lazy(() => loadPage(load).then((m) => ({ default: name ? m[name] : m.default })));
 
 const taskDetail = () => import('./pages/shared/TaskDetail.jsx');
 const offers = () => import('./pages/shared/Offers.jsx');

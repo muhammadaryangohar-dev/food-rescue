@@ -101,6 +101,19 @@ The API contract is in [docs/api/README.md](../docs/api/README.md). Diagrams are
 
 Fatima's modules are built and wired in: the matching engine (`src/modules/matching/matching.service.js`, registered through `matching.trigger.js` and imported at the top of `src/app.js`), forecast and prevention for restaurants (`/api/food`), events and leftovers for marquees (`/api/events`, no Prevented counter: guests are booked per head), impact (`/api/impact`) and fairness (`/api/fairness`). The engine runs automatically when a listing or request is created, an offer is rejected, expires or is cancelled, the sweep releases food, or event leftovers are confirmed; an admin can run it with `POST /api/admin/matching/run` and compare weights with `POST /api/admin/matching/compare`. Inside the lock it always uses `tx`, never the global `prisma`. Full API: [docs/api/member2.md](../docs/api/member2.md).
 
+## Deploying (Render + Vercel)
+
+The database is already online (Neon, Singapore, all migrations applied): only the API and the website are deployed. Never add a migrate step to the deploy.
+
+| | API on Render (region **Singapore**) | Website on Vercel or Netlify |
+|---|---|---|
+| Root directory | `backend` | `frontend` |
+| Build | `npm install && npx prisma generate` | `npm run build` (output `dist`) |
+| Start | `npm start` | (static site) |
+| Settings | `DATABASE_URL`, `DIRECT_URL`, `JWT_SECRET`, `OTP_SECRET` (exactly the team's), `NODE_ENV=production`, `CLIENT_URL=<website address>`, optional `ENABLE_DEMO_TOOLS=true`, optional `OCR_PROVIDER=on` | `VITE_API_URL=https://<api address>/api` |
+
+Safe for hosting: the app trusts one proxy (real visitor address for the rate limits), refuses to start with weak or shared secrets in production, answers oversized requests with 413, logs stray background errors instead of stopping, and exits cleanly on a real crash so the host restarts it. The certificate scanner is off in production unless `OCR_PROVIDER=on` (it needs a lot of memory). `frontend/vercel.json` and `frontend/public/_redirects` make page refreshes work; after a new deploy an open tab reloads itself once to get the new files. Free plans sleep when idle: open the site a couple of minutes before a demo.
+
 ## Performance note
 
 Neon is in Singapore. From a laptop in Pakistan each query takes about 0.3 to 1 s, so a locked write takes a few seconds in local development. This is network latency, not the code: the same writes take about 20 ms against a local database. For the live demo, deploy the back-end on Render in the **Singapore** region, next to Neon, or demo against local PostgreSQL.

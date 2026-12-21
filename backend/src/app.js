@@ -32,6 +32,10 @@ import publicRoutes from './modules/location/public.routes.js';
 
 export function createApp() {
   const app = express();
+  // Hosts such as Render put one proxy in front of the app. Trusting exactly one hop makes
+  // req.ip the real visitor (from X-Forwarded-For), so the rate limits count each visitor
+  // separately instead of blocking everyone together. Locally there is no proxy: no effect.
+  app.set('trust proxy', 1);
 
   app.use(helmet());
   app.use(cors({ origin: env.CLIENT_URL.split(',').map((s) => s.trim()), credentials: true }));

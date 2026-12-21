@@ -29,7 +29,10 @@ export async function ocrAvailable() {
 export async function readText(buffer, mimeType) {
   if (!IMAGE_TYPES.includes(mimeType)) return { skipped: 'Only JPG, PNG or WebP pictures can be scanned; a PDF is checked by the admin by eye.' };
   // Not in tests: a real scan downloads the English model and finishes after the test ends
-  if (process.env.NODE_ENV === 'test' || process.env.OCR_PROVIDER === 'off') return { skipped: 'The scanner is turned off here; the admin enters the details.' };
+  // Production default is OFF: the scanner needs several hundred MB of memory, which can stop a
+  // small free server. Set OCR_PROVIDER=on to use it there anyway.
+  const off = process.env.OCR_PROVIDER === 'off' || (process.env.NODE_ENV === 'production' && process.env.OCR_PROVIDER !== 'on');
+  if (process.env.NODE_ENV === 'test' || off) return { skipped: 'The scanner is turned off here; the admin enters the details.' };
   const tesseract = await engine();
   if (!tesseract) return { skipped: 'The scanner (tesseract.js) is not installed on this server; the admin enters the details.' };
   const work = tesseract.recognize(buffer, 'eng').then((r) => r.data.text);
