@@ -85,6 +85,8 @@ export const taskApi = {
   unclaim: (id, reason) => post(`/tasks/${id}/unclaim`, reason),
   // stop: 'PICKUP' (makes the pickup code) or 'DROPOFF' (makes the delivery code)
   arrived: (id, stop) => post(`/tasks/${id}/arrived`, { stop }).then(pick('task')),
+  // The restaurant / marquee makes a backup pickup code when the collector cannot show theirs
+  backupCode: (id) => post(`/tasks/${id}/backup-code`).then(pick('task')),
   // extra: { reasonCode?, note? } when fewer servings than expected
   pickup: (id, code, quantity, extra = {}) => post(`/tasks/${id}/pickup`, { code, quantity, ...extra }),
   pickupCount: (id, quantity, extra = {}) => post(`/tasks/${id}/pickup/count`, { quantity, ...extra }),

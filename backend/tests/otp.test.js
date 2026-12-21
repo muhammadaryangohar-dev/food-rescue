@@ -24,7 +24,7 @@ describe('"I have arrived" and the codes', () => {
     await claimTask(await vol(), s.task.id);
     const before = await prisma.rescueTask.findUnique({ where: { id: s.task.id } });
     expect(before.pickupOtpHash).toBeNull();
-    await expect(confirmPickup(await vol(), s.task.id, { code: '123456', quantity: 20 })).rejects.toMatchObject({ details: { code: 'NOT_ARRIVED' } });
+    await expect(confirmPickup(await restaurant(), s.task.id, { code: '123456', quantity: 20 })).rejects.toMatchObject({ details: { code: 'NOT_ARRIVED' } });
 
     const code = await arriveAndGetCode(await vol(), s.task.id, 'PICKUP');
     expect((await getTask(await vol(), s.task.id)).codes.pickupCode).toBe(code);
@@ -92,7 +92,7 @@ describe('handover with counts from both sides', () => {
 
   it('less food arriving than was picked up is flagged to the admin and the NGO and shows on the rider record', async () => {
     const s = await claimedScenario({ quantity: 20 });
-    await confirmPickup(await vol(), s.task.id, { code: s.pickupCode, quantity: 20 });
+    await confirmPickup(await restaurant(), s.task.id, { code: s.pickupCode, quantity: 20 });
     await confirmDelivery(await vol(), s.task.id, { code: await s.deliveryCode(), quantity: 20 });
     await expect(confirmDelivery(await ngoUser(), s.task.id, { quantity: 17 })).rejects.toMatchObject({ details: { code: 'REASON_REQUIRED' } });
     await confirmDelivery(await ngoUser(), s.task.id, { quantity: 17, reasonCode: 'DAMAGED_ON_THE_WAY' });
@@ -105,14 +105,14 @@ describe('handover with counts from both sides', () => {
 
   it('the NGO cannot complete the delivery itself; the collector enters the code first', async () => {
     const s = await claimedScenario();
-    await confirmPickup(await vol(), s.task.id, { code: s.pickupCode, quantity: 20 });
+    await confirmPickup(await restaurant(), s.task.id, { code: s.pickupCode, quantity: 20 });
     await s.deliveryCode();
     await expect(confirmDelivery(await ngoUser(), s.task.id, { quantity: 20 })).rejects.toMatchObject({ status: 409 });
   });
 
   it('pickup code cannot be used for delivery and vice versa', async () => {
     const s = await claimedScenario();
-    await confirmPickup(await vol(), s.task.id, { code: s.pickupCode, quantity: 20 });
+    await confirmPickup(await restaurant(), s.task.id, { code: s.pickupCode, quantity: 20 });
     const deliveryCode = await s.deliveryCode();
     await expect(confirmDelivery(await vol(), s.task.id, { code: s.pickupCode === deliveryCode ? wrong(deliveryCode) : s.pickupCode, quantity: 20 })).rejects.toMatchObject({ code: 'WRONG_CODE' });
   });
@@ -120,35 +120,35 @@ describe('handover with counts from both sides', () => {
   it('wrong codes are counted and lock the task after 5; admin unlock restores it', async () => {
     const s = await claimedScenario();
     for (let i = 1; i <= 4; i++) {
-      await expect(confirmPickup(await vol(), s.task.id, { code: wrong(s.pickupCode), quantity: 20 })).rejects.toMatchObject({ details: { attemptsLeft: 5 - i } });
+      await expect(confirmPickup(await restaurant(), s.task.id, { code: wrong(s.pickupCode), quantity: 20 })).rejects.toMatchObject({ details: { attemptsLeft: 5 - i } });
     }
-    await expect(confirmPickup(await vol(), s.task.id, { code: wrong(s.pickupCode), quantity: 20 })).rejects.toMatchObject({ status: 423 });
+    await expect(confirmPickup(await restaurant(), s.task.id, { code: wrong(s.pickupCode), quantity: 20 })).rejects.toMatchObject({ status: 423 });
     expect((await prisma.rescueTask.findUnique({ where: { id: s.task.id } })).status).toBe('LOCKED');
-    await expect(confirmPickup(await vol(), s.task.id, { code: s.pickupCode, quantity: 20 })).rejects.toMatchObject({ status: 423 });
+    await expect(confirmPickup(await restaurant(), s.task.id, { code: s.pickupCode, quantity: 20 })).rejects.toMatchObject({ status: 423 });
 
     const unlocked = await unlockTask(await user('admin@foodrescue.test'), s.task.id);
     expect(unlocked.status).toBe('CLAIMED');
-    const { task } = await confirmPickup(await vol(), s.task.id, { code: s.pickupCode, quantity: 20 });
+    const { task } = await confirmPickup(await restaurant(), s.task.id, { code: s.pickupCode, quantity: 20 });
     expect(task.status).toBe('PICKED_UP');
   });
 
   it('codes stop working at the food safe-until time', async () => {
     const s = await claimedScenario();
     await prisma.rescueTask.update({ where: { id: s.task.id }, data: { otpExpiresAt: new Date(Date.now() - 1000) } });
-    await expect(confirmPickup(await vol(), s.task.id, { code: s.pickupCode, quantity: 20 })).rejects.toMatchObject({ status: 410 });
+    await expect(confirmPickup(await restaurant(), s.task.id, { code: s.pickupCode, quantity: 20 })).rejects.toMatchObject({ status: 410 });
   });
 
   it('handover is idempotent (unique per task and type)', async () => {
     const s = await claimedScenario();
-    await confirmPickup(await vol(), s.task.id, { code: s.pickupCode, quantity: 20 });
-    const again = await confirmPickup(await vol(), s.task.id, { code: s.pickupCode, quantity: 20 });
+    await confirmPickup(await restaurant(), s.task.id, { code: s.pickupCode, quantity: 20 });
+    const again = await confirmPickup(await restaurant(), s.task.id, { code: s.pickupCode, quantity: 20 });
     expect(again.alreadyRecorded).toBe(true);
     expect(await prisma.handoverRecord.count({ where: { taskId: s.task.id, type: 'PICKUP' } })).toBe(1);
   });
 
   it('partial pickup and delivery record the lost quantity; need reopens', async () => {
     const s = await claimedScenario({ quantity: 20 });
-    await confirmPickup(await vol(), s.task.id, { code: s.pickupCode, quantity: 15, reasonCode: 'RIDER_COULD_NOT_CARRY' });
+    await confirmPickup(await restaurant(), s.task.id, { code: s.pickupCode, quantity: 15, reasonCode: 'RIDER_COULD_NOT_CARRY' });
     await confirmDelivery(await vol(), s.task.id, { code: await s.deliveryCode(), quantity: 12, reasonCode: 'DAMAGED_ON_THE_WAY' });
     const a = await prisma.allocation.findUnique({ where: { id: s.allocation.id } });
     expect(a.lostQuantity).toBe(8);
@@ -163,11 +163,12 @@ describe('handover with counts from both sides', () => {
     await expect(confirmPickup(await ngoUser(), s.task.id, { code: s.pickupCode, quantity: 20 })).rejects.toMatchObject({ status: 403 });
   });
 
-  it('NGO self-collect: the NGO arrives, sees the pickup code and confirms both handovers', async () => {
+  it('NGO self-collect: the NGO arrives and shows the pickup code, the restaurant enters it; the NGO confirms the delivery', async () => {
     const s = await acceptedScenario({ selfCollect: true });
     const ngo = await ngoUser();
     const pickup = await arriveAndGetCode(ngo, s.task.id, 'PICKUP');
-    await confirmPickup(ngo, s.task.id, { code: pickup, quantity: 20 });
+    await expect(confirmPickup(ngo, s.task.id, { code: pickup, quantity: 20 })).rejects.toMatchObject({ details: { code: 'GIVER_ENTERS_CODE' } });
+    await confirmPickup(await restaurant(), s.task.id, { code: pickup, quantity: 20 });
     const delivery = await arriveAndGetCode(ngo, s.task.id, 'DROPOFF');
     const { task: done } = await confirmDelivery(ngo, s.task.id, { code: delivery, quantity: 20 });
     expect(done.status).toBe('DELIVERED');
@@ -187,7 +188,7 @@ describe('handover with counts from both sides', () => {
 
   it('quality rejection on arrival fails the allocation and loses all of it', async () => {
     const s = await claimedScenario();
-    await confirmPickup(await vol(), s.task.id, { code: s.pickupCode, quantity: 20 });
+    await confirmPickup(await restaurant(), s.task.id, { code: s.pickupCode, quantity: 20 });
     await rejectForQuality(await ngoUser(), s.task.id, { reason: 'Food smelled off' });
     const a = await prisma.allocation.findUnique({ where: { id: s.allocation.id } });
     expect(a.status).toBe('FAILED');

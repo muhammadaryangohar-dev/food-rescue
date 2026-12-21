@@ -14,7 +14,7 @@ import { useT } from '../../context/PreferencesContext.jsx';
 import { useAction } from '../../context/ToastContext.jsx';
 import { useApi, useTitle } from '../../hooks/useApi.js';
 import { useLiveLocation } from '../../hooks/useLiveLocation.js';
-import { DOCUMENT_LABEL, ORG_TYPE_LABEL, VEHICLE_LABEL } from '../../lib/constants.js';
+import { DOCUMENT_LABEL, ORG_TYPE_LABEL, VEHICLE_LABEL, pickupPlace } from '../../lib/constants.js';
 import { date, dateTime, km, num, time } from '../../lib/format.js';
 import {
   Async, Button, Checkbox, ConfirmDialog, CountUp, EmptyState, Facts, Field, Figures, Input, Modal, Notice, Panel, ProgressSteps,
@@ -98,10 +98,11 @@ function TaskProgress({ task, className }) {
 /** The one thing the rider should do next on this task. */
 function nextAction(task, t) {
   if (task.status === 'LOCKED') return t('Locked: see why');
+  if (task.status === 'CLAIMED' && task.codeStatus?.pickupBackup === 'ACTIVE') return t('Enter the backup code');
   if (task.handoverStep === 'AT_RESTAURANT') return t('Show pickup code');
   if (task.handoverStep === 'AT_NGO') return t('Enter delivery code');
   if (task.status === 'PICKED_UP') return t('Arrived at the NGO?');
-  return t('Arrived at the restaurant?');
+  return t('Arrived at the {place}?', { place: pickupPlace(task) });
 }
 
 // ---------------------------------------------------------------- status
@@ -369,7 +370,7 @@ function TripDelivery({ trip, onDone }) {
           <Input value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" className="!h-14 text-center font-mono !text-2xl tracking-[0.35em]" />
         </Field>
       )}
-      <p className="text-sm font-semibold">{t('Servings handed over from each restaurant')}</p>
+      <p className="text-sm font-semibold">{t('Servings handed over at each pickup')}</p>
       {stops.map((task) => {
         const raw = countOf(task);
         const short = raw !== '' && Number(raw) < pickedUp(task);
@@ -603,7 +604,7 @@ function NothingToClaim({ tab, all, onAll, user, status }) {
     t('Tasks bigger than your vehicle ({n} servings) are shown but cannot be claimed.', { n: vp.maxServings ?? t('no limit') }),
     !vp.onDuty && t('You are off duty. Go on duty above to claim tasks and get alerts.'),
     !all && t('Pickups outside your work radius are hidden. Search everywhere to see them.'),
-    t('New tasks appear as restaurants post food. This list refreshes every 30 seconds.'),
+    t('New tasks appear as restaurants and marquees post food. This list refreshes every 30 seconds.'),
   ].filter(Boolean);
   return (
     <EmptyState icon={PackageSearch} title={tab === 'trips' ? t('No pooled trips right now') : t('No tasks right now')} tips={tips}

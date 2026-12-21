@@ -17,7 +17,7 @@ afterAll(() => prisma.$disconnect());
 describe('withdrawal and edit rules', () => {
   it('withdrawing cancels proposed and accepted offers but not food already picked up', async () => {
     const s = await claimedScenario({ quantity: 10 }); // 40-serving listing, 10 accepted+claimed
-    await confirmPickup(await user('volunteer@foodrescue.test'), s.task.id, { code: s.pickupCode, quantity: 10 });
+    await confirmPickup(await user('restaurant@foodrescue.test'), s.task.id, { code: s.pickupCode, quantity: 10 });
     const r2 = await makeRequest({ quantity: 10, email: 'ngo2@foodrescue.test' });
     const proposed = await createAllocation({ listingId: s.listing.id, requestId: r2.id, quantity: 10 });
 

@@ -45,7 +45,7 @@ export const TASK_INCLUDE = {
       listing: {
         include: {
           category: true,
-          organisation: { select: { id: true, name: true } },
+          organisation: { select: { id: true, name: true, type: true } },
           event: { select: { id: true, name: true, organisationId: true } },
         },
       },
@@ -57,6 +57,13 @@ export const TASK_INCLUDE = {
 };
 
 const ACTIVE_TASK = ['OPEN', 'CLAIMED', 'PICKED_UP', 'LOCKED'];
+
+/**
+ * Where the food is collected: event leftovers and marquee / caterer accounts are a MARQUEE,
+ * everything else a RESTAURANT, so screens and messages name the right kind of place.
+ */
+export const pickupKind = (listing) => (listing?.sourceType === 'EVENT' || listing?.organisation?.type === 'MARQUEE_CATERER' ? 'MARQUEE' : 'RESTAURANT');
+const pickupWord = (listing) => (pickupKind(listing) === 'MARQUEE' ? 'marquee' : 'restaurant');
 const LIVE_FRESH_MS = 30 * 60_000;
 const minutesFromNow = (m) => new Date(Date.now() + m * 60_000);
 const earliest = (...d) => new Date(Math.min(...d.filter(Boolean).map((x) => new Date(x).getTime())));
@@ -124,6 +131,11 @@ export async function taskView(user, task) {
       codes.pickupCodeExpiresAt = task.pickupCodeExpiresAt;
     }
   }
+  // Backup pickup code: shown only to the restaurant / marquee, which reads it out to the collector
+  if (active && !pickedUp && role === 'DONOR' && task.pickupBackupNonce && codeLive(task.pickupBackupExpiresAt, now)) {
+    codes.backupPickupCode = deriveOtp(task.pickupBackupNonce, 'PICKUP_BACKUP');
+    codes.backupPickupCodeExpiresAt = task.pickupBackupExpiresAt;
+  }
   if (active && role === 'NGO') {
     if (legacyCode(task, 'DELIVERY')) codes.deliveryCode = deriveOtp(task.otpNonce, 'DELIVERY');
     else if (task.deliveryNonce && codeLive(task.deliveryCodeExpiresAt, now)) {
@@ -139,6 +151,10 @@ export async function taskView(user, task) {
     ? {
         pickup: pickedUp ? 'USED' : state(task.pickupOtpHash, task.pickupNonce, task.pickupCodeExpiresAt),
         pickupExpiresAt: pickedUp ? null : task.pickupCodeExpiresAt,
+        pickupBackup: pickedUp ? (task.pickupBackupOtpHash ? 'USED' : 'NONE') : state(task.pickupBackupOtpHash, task.pickupBackupNonce, task.pickupBackupExpiresAt),
+        pickupBackupExpiresAt: pickedUp ? null : task.pickupBackupExpiresAt,
+        // Tasks from before 2026-12-13: the restaurant holds the code and reads it to the collector
+        legacyPickup: legacyCode(task, 'PICKUP'),
         delivery: task.status === 'DELIVERED' ? 'USED' : state(task.deliveryOtpHash, task.deliveryNonce, task.deliveryCodeExpiresAt),
         deliveryExpiresAt: task.status === 'DELIVERED' ? null : task.deliveryCodeExpiresAt,
       }
@@ -152,7 +168,7 @@ export async function taskView(user, task) {
     collectorFace = face ? { documentId: face.id } : null;
   }
 
-  const { pickupOtpHash, deliveryOtpHash, otpNonce, pickupNonce, deliveryNonce, ...safeTask } = task;
+  const { pickupOtpHash, deliveryOtpHash, otpNonce, pickupNonce, deliveryNonce, pickupBackupNonce, pickupBackupOtpHash, ...safeTask } = task;
   const route = distanceBetween(point(listing), point(request.ngo));
   const v = task.volunteer;
   const showLive = active && task.status !== 'OPEN' && v && ['DONOR', 'NGO', 'ADMIN'].includes(role) && v.liveLocationAt && now - new Date(v.liveLocationAt) < LIVE_FRESH_MS;
@@ -161,6 +177,7 @@ export async function taskView(user, task) {
     ...safeTask,
     ...urgency(listing.safeUntil),
     yourRole: role,
+    pickupKind: pickupKind(listing),
     handoverStep: handoverStep(task),
     codes,
     codeStatus,
@@ -455,7 +472,7 @@ export async function arrive(user, id, { stop }) {
         where: { id },
         data: { pickupNonce: nonce, pickupOtpHash: hashOtp(deriveOtp(nonce, 'PICKUP')), pickupCodeExpiresAt: expires, arrivedAtPickupAt: task.arrivedAtPickupAt ?? now, failedAttempts: 0 },
       });
-      await recordTransition(tx, { entity: ENTITY.TASK, entityId: id, from: task.status, to: task.status, reason: `Collector arrived at ${listing.organisation?.name ?? 'the restaurant'}; pickup code made (valid ${minutes} min)`, actorUserId: user.id });
+      await recordTransition(tx, { entity: ENTITY.TASK, entityId: id, from: task.status, to: task.status, reason: `Collector arrived at ${listing.organisation?.name ?? `the ${pickupWord(listing)}`}; pickup code made (valid ${minutes} min)`, actorUserId: user.id });
       await notifyUsers(tx, await listingDonorUserIds(tx, listing), {
         type: 'COLLECTOR_ARRIVED',
         message: `${task.volunteer?.user.name ?? 'The collector'} has arrived for task #${id} (${allocation.quantity} servings). Ask for the pickup code on their screen and enter it before handing over the food.`,
@@ -497,10 +514,10 @@ export async function arrive(user, id, { stop }) {
  * instead of throwing inside the transaction (which would roll the count back) this
  * returns an error object; the caller throws it after the transaction commits.
  */
-async function checkOtp(tx, task, code, type, user) {
+async function checkOtp(tx, task, code, type, user, hashToCheck) {
   if (task.status === 'LOCKED') return locked('Too many wrong codes. This task is locked; an administrator must unlock it.');
   if (task.otpExpiresAt <= new Date()) return gone('The code has expired because the food is past its safe-until time');
-  const hash = type === 'PICKUP' ? task.pickupOtpHash : task.deliveryOtpHash;
+  const hash = hashToCheck ?? (type === 'PICKUP' ? task.pickupOtpHash : task.deliveryOtpHash);
   if (otpMatches(code, hash)) return null;
 
   const max = await getNumber('OTP_MAX_ATTEMPTS', tx);
@@ -519,7 +536,7 @@ async function checkOtp(tx, task, code, type, user) {
 function codeProblem(task, type) {
   const hash = type === 'PICKUP' ? task.pickupOtpHash : task.deliveryOtpHash;
   const expires = type === 'PICKUP' ? task.pickupCodeExpiresAt : task.deliveryCodeExpiresAt;
-  const where = type === 'PICKUP' ? 'the restaurant' : 'the NGO';
+  const where = type === 'PICKUP' ? `the ${pickupWord(task.allocation?.listing)}` : 'the NGO';
   if (!hash) return conflict(`The collector must press "I have arrived" at ${where} first. That makes the ${type.toLowerCase()} code.`, { code: 'NOT_ARRIVED' });
   if (expires && new Date(expires) <= new Date()) {
     return gone(`This ${type.toLowerCase()} code has run out. The collector presses "I have arrived" again for a new one.`);
@@ -554,6 +571,43 @@ async function flagShortfall(tx, task, handover, pickedUp, delivered) {
 }
 
 /**
+ * Backup pickup code (2026-12-21): the collector is at the counter but cannot show the pickup
+ * code (dead phone, no internet). The restaurant / marquee makes a backup code, valid
+ * PICKUP_CODE_MINUTES, sees it on its own screen and reads it out; only the collector may enter
+ * it. Pressing again replaces the old backup code.
+ */
+export async function makeBackupPickupCode(user, id) {
+  await withAllocationLock(async (tx) => {
+    await sweepLocked(tx);
+    const task = await loadTask(tx, id);
+    const { allocation } = task;
+    const { listing } = allocation;
+    if (!ownsListing(user, listing)) throw forbidden(`Only the ${pickupWord(listing)} giving this food can make a backup code`);
+    const now = new Date();
+    if (listing.safeUntil <= now) throw gone('The food is past its safe-until time, so it can no longer be handed over');
+    if (task.status === 'LOCKED') throw locked('Too many wrong codes. This task is locked; an administrator must unlock it.');
+    if (task.handovers.some((h) => h.type === 'PICKUP')) throw conflict('The food has already been picked up');
+    if (task.status !== 'CLAIMED' || allocation.status !== 'ACCEPTED') throw conflict('A backup code can only be made once a collector has taken this task and before the pickup');
+    if (legacyCode(task, 'PICKUP')) throw conflict('This older task already has your pickup code on the task page: read that one out');
+    const minutes = await getNumber('PICKUP_CODE_MINUTES', tx);
+    const nonce = newNonce();
+    const expires = earliest(minutesFromNow(minutes), listing.safeUntil);
+    await tx.rescueTask.update({
+      where: { id },
+      data: { pickupBackupNonce: nonce, pickupBackupOtpHash: hashOtp(deriveOtp(nonce, 'PICKUP_BACKUP')), pickupBackupExpiresAt: expires, arrivedAtPickupAt: task.arrivedAtPickupAt ?? now },
+    });
+    await recordTransition(tx, { entity: ENTITY.TASK, entityId: id, from: task.status, to: task.status, reason: `The ${pickupWord(listing)} made a backup pickup code because the collector could not show theirs (valid ${minutes} min)`, actorUserId: user.id });
+    const collectorIds = task.collectorType === 'NGO' ? await orgUserIds(tx, allocation.request.ngoId) : [task.volunteer?.user.id];
+    await notifyUsers(tx, collectorIds.filter(Boolean), {
+      type: 'BACKUP_PICKUP_CODE',
+      message: `${listing.organisation?.name ?? `The ${pickupWord(listing)}`} has a backup pickup code for task #${id}. Ask them to read it out, then enter it in the task (valid ${minutes} minutes).`,
+      link: `/tasks/${id}`,
+    });
+  });
+  return taskView(user, await loadTask(prisma, id));
+}
+
+/**
  * Confirm the pickup. The restaurant (with the code the collector shows) or the collector
  * (with the code) records the handover; whoever comes second adds only its own count.
  * `quantity`: restaurant = servings handed over, collector = servings taken.
@@ -565,7 +619,7 @@ export async function confirmPickup(user, id, { code, quantity, reasonCode, note
     const { allocation } = task;
     const asDonor = ownsListing(user, allocation.listing);
     const asCollector = isCollector(user, task, allocation.request);
-    if (!asDonor && !asCollector) throw forbidden('Only the restaurant or the collector of this task can confirm the pickup');
+    if (!asDonor && !asCollector) throw forbidden(`Only the ${pickupWord(allocation.listing)} or the collector of this task can confirm the pickup`);
     if (asCollector) assertNotBlocked(user);
     const side = asDonor && !asCollector ? 'giver' : 'receiver';
     if (quantity > allocation.quantity) throw badRequest(`You can pick up at most ${allocation.quantity} servings`);
@@ -588,10 +642,25 @@ export async function confirmPickup(user, id, { code, quantity, reasonCode, note
 
     if (task.status === 'CANCELLED' || allocation.status !== 'ACCEPTED') throw gone('This task was cancelled or expired');
     if (task.status !== 'CLAIMED' && task.status !== 'LOCKED') throw conflict(`Task is ${task.status.toLowerCase()}`);
-    const notReady = legacyCode(task, 'PICKUP') ? null : codeProblem(task, 'PICKUP');
-    if (notReady) throw notReady;
+    // The person who SEES a code never enters it. Normal way: the collector shows the pickup
+    // code and the restaurant / marquee enters it. Backup way: the restaurant reads out its
+    // backup code and the collector enters it. Old tasks keep their old rule.
+    const legacy = legacyCode(task, 'PICKUP');
+    const byBackup = !legacy && side === 'receiver';
+    if (byBackup) {
+      const place = pickupWord(allocation.listing);
+      if (!task.pickupBackupOtpHash) {
+        throw conflict(`The ${place} enters the pickup code shown on your screen. If your screen is not working, ask the ${place} to make a backup code and read it out to you.`, { code: 'GIVER_ENTERS_CODE' });
+      }
+      if (task.pickupBackupExpiresAt && new Date(task.pickupBackupExpiresAt) <= new Date()) {
+        throw gone(`This backup code has run out. Ask the ${place} to make a new one.`);
+      }
+    } else if (!legacy) {
+      const notReady = codeProblem(task, 'PICKUP');
+      if (notReady) throw notReady;
+    }
     if (!code) throw badRequest('Enter the 6-digit pickup code');
-    const error = await checkOtp(tx, task, code, 'PICKUP', user);
+    const error = await checkOtp(tx, task, code, 'PICKUP', user, byBackup ? task.pickupBackupOtpHash : undefined);
     if (error) return { error };
     const reason = countReason(quantity < allocation.quantity, reasonCode, note, `fewer than the ${allocation.quantity} servings offered`);
 
@@ -599,11 +668,11 @@ export async function confirmPickup(user, id, { code, quantity, reasonCode, note
     await tx.rescueTask.update({ where: { id }, data: { status: 'PICKED_UP', failedAttempts: 0 } });
     await tx.allocation.update({ where: { id: allocation.id }, data: { status: 'PICKED_UP', lostQuantity: allocation.quantity - quantity } });
     const partial = quantity < allocation.quantity ? ` (partial: ${quantity} of ${allocation.quantity})` : '';
-    await recordTransition(tx, { entity: ENTITY.TASK, entityId: id, from: task.status, to: 'PICKED_UP', reason: `Pickup verified by code${partial}`, actorUserId: user.id });
+    await recordTransition(tx, { entity: ENTITY.TASK, entityId: id, from: task.status, to: 'PICKED_UP', reason: `Pickup verified by ${byBackup ? 'backup code (read out by the ' + pickupWord(allocation.listing) + ')' : 'code'}${partial}`, actorUserId: user.id });
     await recordTransition(tx, { entity: ENTITY.ALLOCATION, entityId: allocation.id, from: 'ACCEPTED', to: 'PICKED_UP', reason: `Picked up ${quantity} servings${partial}${reason ? `: ${reason}` : ''}`, actorUserId: user.id });
     await notifyUsers(tx, [...(await listingDonorUserIds(tx, allocation.listing)), ...(await orgUserIds(tx, allocation.request.ngoId)), task.volunteer?.user.id], {
       type: 'PICKED_UP',
-      message: `${quantity} servings picked up for task #${id}${partial}. On the way to ${allocation.request.ngo.name}. ${side === 'giver' ? 'Collector' : 'Restaurant'}: confirm your count in the task screen.`,
+      message: `${quantity} servings picked up for task #${id}${partial}. On the way to ${allocation.request.ngo.name}. ${side === 'giver' ? 'Collector' : pickupKind(allocation.listing) === 'MARQUEE' ? 'Marquee' : 'Restaurant'}: confirm your count in the task screen.`,
       link: `/tasks/${id}`,
     });
     return {};

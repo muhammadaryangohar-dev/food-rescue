@@ -687,6 +687,11 @@ model RescueTask {
   pickupCodeExpiresAt   DateTime?     @map("pickup_code_expires_at")
   deliveryCodeExpiresAt DateTime?     @map("delivery_code_expires_at")
   arrivedAtPickupAt     DateTime?     @map("arrived_at_pickup_at")
+  // Backup pickup code (2026-12-21): when the rider cannot show their code, the restaurant or
+  // marquee makes this one and reads it out; only the collector may enter it
+  pickupBackupNonce     String?       @map("pickup_backup_nonce")
+  pickupBackupOtpHash   String?       @map("pickup_backup_otp_hash")
+  pickupBackupExpiresAt DateTime?     @map("pickup_backup_expires_at")
   arrivedAtDropoffAt    DateTime?     @map("arrived_at_dropoff_at")
   // Rider pay (recorded only; no money moves through the app): set when delivered
   rideDistanceKm        Float?        @map("ride_distance_km")

@@ -5,7 +5,7 @@
 // warning, block by the NGO), no-show warnings, ratings, records and pay per ride.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
-import { resetDb, setConfig, makeRequest, acceptedScenario, arriveAndGetCode, prisma, user, inHours } from './helpers.js';
+import { resetDb, setConfig, makeRequest, acceptedScenario, arriveAndGetCode, prisma, user, inHours, giverPickup } from './helpers.js';
 import { createApp } from '../src/app.js';
 import { createListing } from '../src/modules/listings/listing.service.js';
 import { createAllocation, acceptAllocation } from '../src/modules/allocations/allocation.service.js';
@@ -50,7 +50,7 @@ async function taskFrom(donorEmail, { quantity = 20, safeHours = 5.25, ngoEmail 
 /** A full delivery by a rider (claim, arrive, pickup, arrive at the NGO, deliver). */
 async function deliver(rider, taskId, quantity = 20) {
   await claimTask(rider, taskId);
-  await confirmPickup(rider, taskId, { code: await arriveAndGetCode(rider, taskId, 'PICKUP'), quantity });
+  await giverPickup(taskId, await arriveAndGetCode(rider, taskId, 'PICKUP'), quantity);
   await confirmDelivery(rider, taskId, { code: await arriveAndGetCode(rider, taskId, 'DROPOFF'), quantity });
 }
 

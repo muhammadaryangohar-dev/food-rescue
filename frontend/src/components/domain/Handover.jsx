@@ -160,17 +160,17 @@ export function CodeEntry({ taskId, type, action = type, max, expected = max, of
 }
 
 /** "I have arrived": makes a fresh code at that stop (pickup code for the collector, delivery code for the NGO). */
-export function ArrivedButton({ taskId, stop, onDone, again }) {
+export function ArrivedButton({ taskId, stop, onDone, again, place = 'restaurant' }) {
   const t = useT();
   const [run, pending] = useAction();
   return (
     <Button size={again ? 'sm' : 'lg'} variant={again ? 'quiet' : 'primary'} className={again ? '' : 'w-full'} loading={!!pending}
       onClick={() => run(() => taskApi.arrived(taskId, stop), {
-        success: stop === 'PICKUP' ? t('Your pickup code is ready. Show it to the restaurant.') : t('The NGO now has the delivery code. Ask them to read it to you.'),
+        success: stop === 'PICKUP' ? t('Your pickup code is ready. Show it to the {place}.', { place }) : t('The NGO now has the delivery code. Ask them to read it to you.'),
         onDone,
       })}
     >
-      <MapPinned size={again ? 14 : 18} aria-hidden />{again ? t('Get a new code') : stop === 'PICKUP' ? t('I have arrived at the restaurant') : t('I have arrived at the NGO')}
+      <MapPinned size={again ? 14 : 18} aria-hidden />{again ? t('Get a new code') : stop === 'PICKUP' ? t('I have arrived at the {place}', { place }) : t('I have arrived at the NGO')}
     </Button>
   );
 }

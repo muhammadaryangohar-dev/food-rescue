@@ -110,6 +110,11 @@ router.post(
 
 // Pickup: the restaurant enters the code the collector shows (with servings handed over),
 // or the collector enters it (with servings taken). The other side then adds its count.
+// Backup pickup code: the restaurant / marquee makes it when the collector cannot show theirs,
+// and reads it out; only the collector may enter it (2026-12-21)
+router.post('/:id/backup-code', otpLimiter, requireRole('DONOR'), validate({ params: idParams }), async (req, res) => {
+  res.json({ task: await service.makeBackupPickupCode(req.user, req.params.id) });
+});
 router.post('/:id/pickup', otpLimiter, requireRole('VOLUNTEER', 'NGO', 'DONOR'), validate({ params: idParams, body: handoverSchema }), async (req, res) => {
   res.json(await service.confirmPickup(req.user, req.params.id, req.body));
 });

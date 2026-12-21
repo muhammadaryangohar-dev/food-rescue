@@ -46,6 +46,24 @@ export const EXCEPTION_KIND_LABEL = {
   OTHER: 'Other',
 };
 
+/**
+ * Where a task's food is collected, as a word for sentences: 'marquee' for event leftovers and
+ * marquee / caterer accounts, otherwise 'restaurant'. The server sends task.pickupKind.
+ */
+export function pickupPlace(task) {
+  const kind = task?.pickupKind ?? (task?.allocation?.listing?.sourceType === 'EVENT' ? 'MARQUEE' : 'RESTAURANT');
+  return kind === 'MARQUEE' ? 'marquee' : 'restaurant';
+}
+export const capitalise = (word) => word.charAt(0).toUpperCase() + word.slice(1);
+
+/** A handover step for this task, naming the right kind of pickup place. */
+export function handoverStepLabel(step, task) {
+  const place = pickupPlace(task);
+  if (step === 'GOING_TO_RESTAURANT') return `On the way to the ${place}`;
+  if (step === 'AT_RESTAURANT') return `At the ${place}`;
+  return HANDOVER_STEP_LABEL[step];
+}
+
 export const HANDOVER_STEP_LABEL = {
   WAITING_FOR_RIDER: 'Waiting for a rider',
   GOING_TO_RESTAURANT: 'On the way to the restaurant',

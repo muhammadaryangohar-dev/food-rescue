@@ -18,7 +18,7 @@ import { Board } from '../../components/ui/dashboard.jsx';
 import LeafletMap from '../../components/domain/Map.jsx';
 import { ArrivedButton, CodeEntry, CodeTicket, LockedNotice } from '../../components/domain/Handover.jsx';
 import { DocumentImage, ReasonPicker, reasonBody, reasonProblem } from '../../components/domain/Documents.jsx';
-import { HANDOVER_STEP_LABEL } from '../../lib/constants.js';
+import { capitalise, handoverStepLabel, pickupPlace } from '../../lib/constants.js';
 import RatingPanel from '../../components/domain/RatingPanel.jsx';
 import ReportButton from '../../components/domain/ReportDialog.jsx';
 import { Deadline } from '../../components/domain/Common.jsx';
@@ -118,32 +118,44 @@ function CodeRanOut({ stop }) {
 function CollectorActions({ task, reload, selfCollect }) {
   const t = useT();
   const { allocation } = task;
+  const place = pickupPlace(task); // restaurant or marquee
   const pickup = handover(task, 'PICKUP');
   const pickedUp = allocation.quantity - allocation.lostQuantity;
   if (task.status === 'CLAIMED') {
     const code = task.codes?.pickupCode;
     return (
       <Panel>
-        <StepHead icon={Store} title={t('At the restaurant')}>
+        <StepHead icon={Store} title={t('At the {place}', { place })}>
           {task.claimDeadline && <p><Deadline at={task.claimDeadline} prefix={`${t('Pick up')} `} /></p>}
         </StepHead>
         {!code && (
           <>
-            <ArrivedButton taskId={task.id} stop="PICKUP" onDone={reload} />
-            <p className="text-ink-soft mt-2 text-sm">{selfCollect ? t('Press this when you are at the counter. A pickup code appears here for you; it lasts 5 minutes.') : t('Press this when you are at the counter. A pickup code appears here for you to show the restaurant; it lasts 5 minutes.')}</p>
+            <ArrivedButton taskId={task.id} stop="PICKUP" onDone={reload} place={place} />
+            <p className="text-ink-soft mt-2 text-sm">{selfCollect ? t('Press this when you are at the counter. A pickup code appears here for you; it lasts 5 minutes.') : t('Press this when you are at the counter. A pickup code appears here for you to show the {place}; it lasts 5 minutes.', { place })}</p>
           </>
         )}
         {!code && task.codeStatus?.pickup === 'EXPIRED' && <p className="text-danger mb-2 text-sm font-semibold">{t('Your code ran out. Press the button for a new one.')}</p>}
         {code && (
           <div className="grid gap-3">
-            <CodeTicket kind="pickup" code={code} hint={t('Show this to the restaurant: they enter it to hand over the food. Valid until {time}.', { time: time(task.codes.pickupCodeExpiresAt) })} />
-            <div><ArrivedButton taskId={task.id} stop="PICKUP" onDone={reload} again /></div>
+            <CodeTicket kind="pickup" code={code} hint={t('Show this to the {place}: they enter it to hand over the food. Valid until {time}.', { place, time: time(task.codes.pickupCodeExpiresAt) })} />
+            <div><ArrivedButton taskId={task.id} stop="PICKUP" onDone={reload} again place={place} /></div>
           </div>
         )}
-        <details className="border-line mt-5 border-t pt-4">
-          <summary className="inline-flex min-h-11 cursor-pointer items-center text-sm font-semibold">{t('The restaurant gave me a code instead')}</summary>
-          <div className="mt-3"><CodeEntry key="pickup" taskId={task.id} action="pickup" max={allocation.quantity} onDone={reload} giver={t('the restaurant')} quantityLabel={t('Servings you took')} /></div>
-        </details>
+        {/* Backup way: the restaurant / marquee read out a backup code because this screen could not show one */}
+        {task.codeStatus?.pickupBackup === 'ACTIVE' && (
+          <div className="border-line mt-5 border-t pt-4">
+            <Notice tone="info" className="mb-3" title={t('The {place} made a backup code', { place })}>{t('Ask them to read it out, then enter it here.')}</Notice>
+            <CodeEntry key="backup" taskId={task.id} action="pickup" max={allocation.quantity} onDone={reload} giver={t('the {place}', { place })} quantityLabel={t('Servings you took')} />
+          </div>
+        )}
+        {task.codeStatus?.pickupBackup === 'EXPIRED' && <p className="text-danger mt-4 text-sm font-semibold">{t('The backup code ran out. Ask the {place} to make a new one.', { place })}</p>}
+        {/* Tasks from before 13 December: the restaurant holds the code and reads it out */}
+        {task.codeStatus?.legacyPickup && (
+          <div className="border-line mt-5 border-t pt-4">
+            <p className="mb-3 text-sm font-semibold">{t('Enter the code the {place} reads out', { place })}</p>
+            <CodeEntry key="pickup" taskId={task.id} action="pickup" max={allocation.quantity} onDone={reload} giver={t('the {place}', { place })} quantityLabel={t('Servings you took')} />
+          </div>
+        )}
       </Panel>
     );
   }
@@ -153,7 +165,7 @@ function CollectorActions({ task, reload, selfCollect }) {
         {pickup && pickup.receiverQuantity === null && (
           <div className="border-line mb-6 border-b pb-6">
             <StepHead icon={ClipboardCheck} tone="clay" title={t('How many servings did you take?')} className="!mb-3" />
-            <p className="text-ink-soft mb-3 text-sm">{t('The restaurant recorded {servings}. Enter your own count.', { servings: servings(pickup.giverQuantity), n: pickup.giverQuantity })}</p>
+            <p className="text-ink-soft mb-3 text-sm">{t('The {place} recorded {servings}. Enter your own count.', { place, servings: servings(pickup.giverQuantity), n: pickup.giverQuantity })}</p>
             <CodeEntry key={`pcount-${pickup.giverQuantity}`} taskId={task.id} action="pickupCount" max={allocation.quantity} expected={pickup.giverQuantity ?? allocation.quantity} offered={allocation.quantity} onDone={reload} quantityLabel={t('Servings you took')} />
           </div>
         )}
@@ -187,7 +199,12 @@ function DonorActions({ task, reload }) {
     // A locked task (too many wrong codes) waits for an administrator: no code form
     if (task.status === 'LOCKED') return null;
     if (task.handoverStep !== 'AT_RESTAURANT') {
-      return <Notice tone="sand">{t('When the collector arrives, they press "I have arrived" and show you a pickup code. Enter it here before you hand over the food.')}</Notice>;
+      return (
+        <Panel>
+          <Notice tone="sand">{t('When the collector arrives, they press "I have arrived" and show you a pickup code. Enter it here before you hand over the food.')}</Notice>
+          <BackupCode task={task} reload={reload} />
+        </Panel>
+      );
     }
     return (
       <Panel>
@@ -197,6 +214,7 @@ function DonorActions({ task, reload }) {
         {task.codeStatus?.pickup === 'ACTIVE' && task.codeStatus.pickupExpiresAt && <p className="mb-2 text-sm">{t('Their code works until')} <strong>{time(task.codeStatus.pickupExpiresAt)}</strong>.</p>}
         <p className="text-ink-soft mb-4 text-sm">{t('Ask to see the pickup code on their screen and enter it, with how many servings you hand over.')}</p>
         <CodeEntry key="dpickup" taskId={task.id} action="pickup" max={allocation.quantity} onDone={reload} giver={t('the collector (on their screen)')} quantityLabel={t('Servings you hand over')} submitLabel={t('Confirm handover')} />
+        <BackupCode task={task} reload={reload} />
       </Panel>
     );
   }
@@ -210,6 +228,36 @@ function DonorActions({ task, reload }) {
     );
   }
   return null;
+}
+
+/**
+ * Backup way (2026-12-21): the collector is here but cannot show a code (phone not working).
+ * The restaurant / marquee makes a backup code, reads it out, and the collector enters it.
+ */
+function BackupCode({ task, reload }) {
+  const t = useT();
+  const [run, pending] = useAction();
+  const [asking, setAsking] = useState(false);
+  const code = task.codes?.backupPickupCode;
+  const make = () => run(() => taskApi.backupCode(task.id), { success: t('Backup code ready. Read it out to the collector.'), onDone: async () => { setAsking(false); await reload(); } });
+  if (code) {
+    return (
+      <div className="border-line mt-5 grid gap-3 border-t pt-4">
+        <CodeTicket kind="pickup" code={code} hint={t('Backup code: read it out to the collector, who enters it on their screen. Valid until {time}.', { time: time(task.codes.backupPickupCodeExpiresAt) })} />
+        <div><Button size="sm" variant="quiet" loading={!!pending} onClick={make}>{t('Make a new backup code')}</Button></div>
+      </div>
+    );
+  }
+  return (
+    <div className="border-line mt-5 border-t pt-4">
+      {task.codeStatus?.pickupBackup === 'EXPIRED' && <p className="text-danger mb-2 text-sm font-semibold">{t('The backup code ran out. Make a new one if you still need it.')}</p>}
+      <Button variant="quiet" onClick={() => setAsking(true)}>{t("Collector is here but can't show a code")}</Button>
+      <p className="text-ink-soft mt-2 text-sm">{t('Only if their phone is not working: you get a code to read out to them, and they enter it.')}</p>
+      <ConfirmDialog open={asking} onClose={() => setAsking(false)} title={t('Make a backup code?')} confirmLabel={t('Make the code')} pending={!!pending} onConfirm={async () => { await make(); return true; }}>
+        {t('First check that the person at your counter is the collector shown on this task. The code lasts 5 minutes.')}
+      </ConfirmDialog>
+    </div>
+  );
 }
 
 /** The NGO: read out the delivery code, then confirm how many servings arrived. */
@@ -271,12 +319,12 @@ function TaskMap({ task }) {
       )}
       <div className="border-line overflow-hidden rounded-lg border"><LeafletMap markers={markers} paths={paths.length ? paths : null} route height={400} label={t('Pickup and drop-off locations')} /></div>
       {road ? (
-        <p className="text-ink-soft mt-2 text-sm">{road.source === 'ROAD' ? t("Restaurant to NGO: about {km} by road, about {minutes} minutes' drive (blue line).", { km: km(road.km), minutes: road.minutes }) : t('Restaurant to NGO: about {km} in a straight line.', { km: km(road.km) })}{r?.approach ? ` ${t("Purple dashes: the rider's way to the next stop.")}` : ''}</p>
+        <p className="text-ink-soft mt-2 text-sm">{road.source === 'ROAD' ? t("{Place} to NGO: about {km} by road, about {minutes} minutes' drive (blue line).", { Place: capitalise(pickupPlace(task)), km: km(road.km), minutes: road.minutes }) : t('{Place} to NGO: about {km} in a straight line.', { Place: capitalise(pickupPlace(task)), km: km(road.km) })}{r?.approach ? ` ${t("Purple dashes: the rider's way to the next stop.")}` : ''}</p>
       ) : task.distanceKm !== null && (
         <p className="text-ink-soft mt-2 text-sm">{task.distanceSource === 'ROAD' ? (task.travelMinutes ? t("About {km} by road, about {minutes} minutes' drive.", { km: km(task.distanceKm), minutes: task.travelMinutes }) : t('About {km} by road.', { km: km(task.distanceKm) })) : t('About {km} apart in a straight line.', { km: km(task.distanceKm) })}</p>
       )}
       {live && !rider && involved && task.yourRole !== 'COLLECTOR' && <p className="text-ink-soft text-sm">{t("The rider's live position shows here once their phone shares it.")}</p>}
-      {live && task.yourRole === 'COLLECTOR' && !rider && <p className="text-ink-soft text-sm">{t('Allow location access in your browser and stay on duty, so the restaurant and NGO can see you coming.')}</p>}
+      {live && task.yourRole === 'COLLECTOR' && !rider && <p className="text-ink-soft text-sm">{t('Allow location access in your browser and stay on duty, so the {place} and NGO can see you coming.', { place: pickupPlace(task) })}</p>}
     </>
   );
 }
@@ -318,7 +366,7 @@ function Detail({ task, reload }) {
       <div className="-mt-3 mb-5 flex flex-wrap gap-2">
         <Status value={task.status} label={task.status === 'OPEN' ? (selfCollect ? 'Open' : 'Waiting for a rider') : undefined} />
         {!['DELIVERED', 'CANCELLED'].includes(task.status) && <Urgency hoursLeft={task.hoursLeft} nearExpiry={task.nearExpiry} />}
-        {task.handoverStep && !['DONE', 'CANCELLED', 'WAITING_FOR_RIDER'].includes(task.handoverStep) && <Status value="ACCEPTED" label={HANDOVER_STEP_LABEL[task.handoverStep]} />}
+        {task.handoverStep && !['DONE', 'CANCELLED', 'WAITING_FOR_RIDER'].includes(task.handoverStep) && <Status value="ACCEPTED" label={handoverStepLabel(task.handoverStep, task)} />}
       </div>
 
       {/* Delivery progress for everyone involved; the offer trail stays below it */}

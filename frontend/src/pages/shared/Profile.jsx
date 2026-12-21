@@ -160,7 +160,7 @@ function OrganisationForm() {
           )}
           <Field label={isNgo ? t('Public contact phone') : t('Contact phone')} optional error={tr(errors['organisation.contactPhone'])}><Input type="tel" {...bind('contactPhone')} maxLength={16} /></Field>
           <Field label={isNgo ? t('Public contact email') : t('Contact email')} optional error={tr(errors['organisation.contactEmail'])}><Input type="email" {...bind('contactEmail')} maxLength={254} /></Field>
-          {!isNgo && <Checkbox className="sm:col-span-2" label={t('Show us on the Partners page')} hint={t('People see your name, area, meals given to NGOs and your partner badge, so they can choose restaurants that share food. Never your leftovers or daily figures. Only verified businesses that have donated appear.')} checked={f.partnerListed} onChange={(e) => set({ partnerListed: e.target.checked })} />}
+          {!isNgo && <Checkbox className="sm:col-span-2" label={t('Show us on the Partners page')} hint={t('People see your name, area, meals given to NGOs and your partner badge, so they can choose restaurants and marquees that share food. Never your leftovers or daily figures. Only verified businesses that have donated appear.')} checked={f.partnerListed} onChange={(e) => set({ partnerListed: e.target.checked })} />}
           {isNgo && <Checkbox className="sm:col-span-2" label={t('List us in the public NGO directory')} hint={t('Shows name, type, area, description and public contact. Never your address. Only verified NGOs appear.')} checked={f.showInDirectory} onChange={(e) => set({ showInDirectory: e.target.checked })} />}
         </div>
         <Button type="submit" loading={!!pending} className="justify-self-start">{t('Save organisation')}</Button>

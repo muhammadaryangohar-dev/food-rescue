@@ -50,30 +50,103 @@ const requestParts = (q, t = (s) => s) => [
 
 // ---------------------------------------------------------------- overview
 
-/** Deliveries coming in. The first `liveLimit` with a rider on the road show a live arrival time. */
-function IncomingList({ tasks, liveLimit = 0 }) {
+/** Rider line for a delivery: who is bringing it. */
+const collectorLine = (x, t) => (x.collectorType === 'NGO' ? t('Your team is collecting') : x.volunteer ? `${t('Rider')}: ${x.volunteer.name}${x.volunteer.phone ? `, ${x.volunteer.phone}` : ''}` : t('Waiting for a Food Rider'));
+
+/**
+ * Deliveries grouped for display: the stops of one pooled trip (same tripKey) become one group,
+ * every other delivery is a group of its own. Keeps the order of the first stop of each group.
+ */
+function groupTrips(tasks) {
+  const groups = [];
+  const byKey = new Map();
+  for (const x of tasks) {
+    if (x.tripKey && byKey.has(x.tripKey)) { byKey.get(x.tripKey).push(x); continue; }
+    const g = [x];
+    if (x.tripKey) byKey.set(x.tripKey, g);
+    groups.push(g);
+  }
+  return groups;
+}
+
+/**
+ * A pooled trip in one card: one rider, one delivery code for every stop, and each kitchen's
+ * food listed underneath (the NGO still counts each kitchen's food on its own task page).
+ */
+function TripCard({ stops, live }) {
   const t = useT();
-  const live = new Set(tasks.filter(hasLiveRider).slice(0, liveLimit).map((x) => x.id));
+  const first = stops[0];
+  const total = stops.reduce((n, x) => n + x.allocation.quantity, 0);
+  const code = stops.map((x) => x.codes?.deliveryCode).find(Boolean);
+  const arrived = stops.some((x) => x.handoverStep === 'AT_NGO');
+  const kitchens = new Set(stops.map((x) => x.allocation.listing.organisation?.name ?? x.id)).size;
+  return (
+    <li className="@container">
+      <div className="bg-sand/40 border-green/30 m-3 overflow-hidden rounded-xl border">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-3 px-4 py-4">
+          <p className="w-12 shrink-0 self-start pt-0.5 text-center">
+            <span className="font-display block text-[1.45rem] leading-none font-semibold tabular-nums">{total}</span>
+            <span className="text-ink-soft text-[0.68rem]">{t('servings')}</span>
+          </p>
+          <div className="min-w-0 flex-1 basis-40">
+            <h3 className="flex items-center gap-2 text-[0.93rem] leading-snug"><span className="icon-chip sm" data-tone="green"><Route size={14} aria-hidden /></span>{t('Pooled trip from {n} kitchens', { n: kitchens })}</h3>
+            <p className="text-ink-soft mt-1 text-[0.79rem]">{collectorLine(first, t)}</p>
+            <div className="mt-2"><JourneyTrail compact status={first.allocation.status} task={first} /></div>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <Status value={first.status} label={first.status === 'OPEN' ? t('No rider yet') : undefined} />
+              <Urgency hoursLeft={Math.min(...stops.map((x) => x.hoursLeft ?? Infinity))} nearExpiry={stops.some((x) => x.nearExpiry)} />
+              {arrived ? <Tag tone="warn">{t('Rider is here: read the code')}</Tag> : live.has(first.id) && <LiveEta taskId={first.id} />}
+            </div>
+          </div>
+          {code && (
+            <div className="code-surface rounded-md border px-3.5 py-1.5 text-center">
+              <p className="text-ink-soft text-[0.68rem] font-medium">{t('One delivery code for all {n} stops', { n: stops.length })}</p>
+              <p className="font-mono text-[1.2rem] font-semibold tracking-[0.18em]" aria-label={code.split('').join(' ')}>{code}</p>
+            </div>
+          )}
+        </div>
+        <ul className="divide-line border-line divide-y border-t">
+          {stops.map((x) => (
+            <li key={x.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2.5">
+              <span className="w-12 shrink-0 text-center text-[0.95rem] font-semibold tabular-nums">{x.allocation.quantity}</span>
+              <span className="min-w-0 flex-1 text-[0.86rem]"><strong>{x.allocation.listing.description}</strong> <span className="text-ink-soft">{t('from {name}', { name: x.allocation.listing.organisation?.name ?? '-' })}</span></span>
+              <Link className="text-green hover:text-green-deep text-[0.8rem] font-semibold whitespace-nowrap hover:underline" to={`/ngo/tasks/${x.id}`}>{t('Track')}</Link>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </li>
+  );
+}
+
+/**
+ * Deliveries coming in, a pooled trip as one card. The first `liveLimit` with a rider on the road
+ * show a live arrival time; `limit` caps the number of cards (a trip counts once).
+ */
+function IncomingList({ tasks, liveLimit = 0, limit = Infinity }) {
+  const t = useT();
+  const groups = groupTrips(tasks).slice(0, limit);
+  const live = new Set(groups.map((g) => g[0]).filter(hasLiveRider).slice(0, liveLimit).map((x) => x.id));
   return (
     <ul className="divide-line stagger divide-y">
-      {tasks.map((x) => (
+      {groups.map((g) => (g.length > 1 ? <TripCard key={`trip-${g[0].tripKey}`} stops={g} live={live} /> : (
         <HandoverRow
-          key={x.id}
-          quantity={x.allocation.quantity}
-          title={t('From {name}', { name: x.allocation.listing.organisation?.name ?? '-' })}
-          subtitle={x.allocation.listing.description}
-          meta={x.collectorType === 'NGO' ? t('Your team is collecting') : x.volunteer ? `${t('Rider')}: ${x.volunteer.name}${x.volunteer.phone ? `, ${x.volunteer.phone}` : ''}` : t('Waiting for a Food Rider')}
-          trail={<JourneyTrail compact status={x.allocation.status} task={x} />}
-          code={x.codes.deliveryCode}
+          key={g[0].id}
+          quantity={g[0].allocation.quantity}
+          title={t('From {name}', { name: g[0].allocation.listing.organisation?.name ?? '-' })}
+          subtitle={g[0].allocation.listing.description}
+          meta={collectorLine(g[0], t)}
+          trail={<JourneyTrail compact status={g[0].allocation.status} task={g[0]} />}
+          code={g[0].codes.deliveryCode}
           kind="delivery"
-          to={`/ngo/tasks/${x.id}`}
-          linkLabel={x.collectorType === 'NGO' ? t('Collect and enter codes') : t('Track delivery')}
+          to={`/ngo/tasks/${g[0].id}`}
+          linkLabel={g[0].collectorType === 'NGO' ? t('Collect and enter codes') : t('Track delivery')}
         >
-          <Status value={x.status} label={x.status === 'OPEN' ? t('No rider yet') : undefined} />
-          <Urgency hoursLeft={x.hoursLeft} nearExpiry={x.nearExpiry} />
-          {x.handoverStep === 'AT_NGO' ? <Tag tone="warn">{t('Rider is here: read the code')}</Tag> : live.has(x.id) && <LiveEta taskId={x.id} />}
+          <Status value={g[0].status} label={g[0].status === 'OPEN' ? t('No rider yet') : undefined} />
+          <Urgency hoursLeft={g[0].hoursLeft} nearExpiry={g[0].nearExpiry} />
+          {g[0].handoverStep === 'AT_NGO' ? <Tag tone="warn">{t('Rider is here: read the code')}</Tag> : live.has(g[0].id) && <LiveEta taskId={g[0].id} />}
         </HandoverRow>
-      ))}
+      )))}
     </ul>
   );
 }
@@ -162,7 +235,7 @@ export function NgoOverview() {
           <Shortcuts title={t('Quick actions')} items={[
             user.verified && { to: '/ngo/requests/new', icon: Plus, label: t('Request food'), hint: t('Matching looks for it straight away'), tone: 'clay' },
             { to: '/ngo/food', icon: PackageSearch, label: t('Available food'), hint: t('See open surplus'), tone: 'green' },
-            { to: '/ngo/restaurants', icon: Store, label: t('Donating restaurants'), hint: t('Who gives the most food'), tone: 'blue' },
+            { to: '/ngo/restaurants', icon: Store, label: t('Donating restaurants and marquees'), hint: t('Who gives the most food'), tone: 'blue' },
             { to: '/ngo/riders', icon: Bike, label: t('Food Riders'), hint: t('Applications and your team'), tone: 'violet' },
             { to: '/ngo/impact', icon: Activity, label: t('Impact and fairness'), hint: t('What you have received'), tone: 'green' },
           ]} />
@@ -200,7 +273,7 @@ export function NgoOverview() {
         <Board title={t('Incoming food')} description={t('Arrival times refresh every 20 seconds while a rider is on the road.')} icon={Truck} tone="blue" pad={false} action={<BoardLink to="/ngo/deliveries">{t('All deliveries')}</BoardLink>}>
           {tasks.loading ? <RowsSkeleton label={t('Loading deliveries')} /> : (
             <Async query={tasks}>
-              {(all) => (incoming(all).length ? <><IncomingList tasks={incoming(all).slice(0, 4)} liveLimit={MAX_LIVE_ETAS} /><CodeHint /></> : <BoardEmpty icon={Truck} title={t('Nothing on its way')}>{t('Accepted offers appear here with a live arrival time and the delivery code.')}</BoardEmpty>)}
+              {(all) => (incoming(all).length ? <><IncomingList tasks={incoming(all)} limit={4} liveLimit={MAX_LIVE_ETAS} /><CodeHint /></> : <BoardEmpty icon={Truck} title={t('Nothing on its way')}>{t('Accepted offers appear here with a live arrival time and the delivery code.')}</BoardEmpty>)}
             </Async>
           )}
         </Board>
@@ -727,7 +800,7 @@ export function RegisteredRestaurants() {
         <Select className="sm:!w-56" aria-label={t('Type')} value={type} onChange={(e) => setType(e.target.value)} placeholder={t('Restaurants and marquees')} options={[['RESTAURANT', t('Restaurants')], ['MARQUEE_CATERER', t('Marquees / caterers')]]} />
         <div className="toolbar-end"><Tabs label={t('Order')} value={order} onChange={setOrder} options={[['given', t('Most food given')], ['near', t('Nearest')]]} /></div>
       </FilterBar>
-      <Async query={query} loadingLabel={t('Loading restaurants')}>
+      <Async query={query} loadingLabel={t('Loading restaurants and marquees')}>
         {(data) => {
           const ranked = [...data.restaurants].sort((a, b) => b.servingsRescued - a.servingsRescued);
           const rankOf = new Map(ranked.filter((r) => r.servingsRescued > 0).map((r, i) => [r.id ?? r.name, i + 1]));

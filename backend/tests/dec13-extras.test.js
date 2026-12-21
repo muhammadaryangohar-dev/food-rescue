@@ -3,7 +3,7 @@
 // rider-check reminders, live location kept only while needed, code status.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
-import { resetDb, makeRequest, acceptedScenario, arriveAndGetCode, prisma, user, inHours } from './helpers.js';
+import { resetDb, makeRequest, acceptedScenario, arriveAndGetCode, prisma, user, inHours, giverPickup } from './helpers.js';
 import { createApp } from '../src/app.js';
 import { createListing } from '../src/modules/listings/listing.service.js';
 import { createAllocation, acceptAllocation } from '../src/modules/allocations/allocation.service.js';
@@ -110,7 +110,7 @@ describe('6 and 7. pooled trips: split by distance, paid once', () => {
     const claim = await request(app).post(`/api/tasks/trips/${rizqId}/claim`).set(auth(tok)).send({ taskIds: ids });
     expect(claim.status).toBe(200);
     const hassan = await user('volunteer@foodrescue.test');
-    for (const id of ids) await confirmPickup(hassan, id, { code: await arriveAndGetCode(hassan, id, 'PICKUP'), quantity: 20 });
+    for (const id of ids) await giverPickup(id, await arriveAndGetCode(hassan, id, 'PICKUP'), 20);
     // One arrival at the NGO makes one code for the whole trip (testing issue 7)
     const code = await arriveAndGetCode(hassan, ids[0], 'DROPOFF');
     const res = await request(app).post('/api/tasks/trips/deliver').set(auth(tok)).send({ code, items: ids.map((taskId) => ({ taskId, quantity: 20 })) });
@@ -134,9 +134,9 @@ describe('testing issue 7: one delivery code per pooled trip', () => {
 
   it('the NGO step waits until every stop is collected, then all stops share one code', async () => {
     const { ids, hassan } = await tripOfTwo();
-    await confirmPickup(hassan, ids[0], { code: await arriveAndGetCode(hassan, ids[0], 'PICKUP'), quantity: 20 });
+    await giverPickup(ids[0], await arriveAndGetCode(hassan, ids[0], 'PICKUP'), 20);
     await expect(arrive(hassan, ids[0], { stop: 'DROPOFF' })).rejects.toThrow(/Collect every stop/);
-    await confirmPickup(hassan, ids[1], { code: await arriveAndGetCode(hassan, ids[1], 'PICKUP'), quantity: 20 });
+    await giverPickup(ids[1], await arriveAndGetCode(hassan, ids[1], 'PICKUP'), 20);
     await arrive(hassan, ids[1], { stop: 'DROPOFF' });
     const tasks = await prisma.rescueTask.findMany({ where: { id: { in: ids } } });
     expect(new Set(tasks.map((t) => t.deliveryOtpHash)).size).toBe(1);
@@ -153,7 +153,7 @@ describe('testing issue 7: one delivery code per pooled trip', () => {
 
   it('a wrong code delivers nothing; a short count needs a reason and is flagged per stop', async () => {
     const { ids, tok, hassan } = await tripOfTwo();
-    for (const id of ids) await confirmPickup(hassan, id, { code: await arriveAndGetCode(hassan, id, 'PICKUP'), quantity: 20 });
+    for (const id of ids) await giverPickup(id, await arriveAndGetCode(hassan, id, 'PICKUP'), 20);
     const code = await arriveAndGetCode(hassan, ids[0], 'DROPOFF');
     const wrong = code === '000000' ? '111111' : '000000';
     const bad = await request(app).post('/api/tasks/trips/deliver').set(auth(tok)).send({ code: wrong, items: ids.map((taskId) => ({ taskId, quantity: 20 })) });
@@ -176,7 +176,7 @@ describe('testing issue 7: one delivery code per pooled trip', () => {
 
   it('another rider cannot deliver the trip', async () => {
     const { ids, hassan } = await tripOfTwo();
-    for (const id of ids) await confirmPickup(hassan, id, { code: await arriveAndGetCode(hassan, id, 'PICKUP'), quantity: 20 });
+    for (const id of ids) await giverPickup(id, await arriveAndGetCode(hassan, id, 'PICKUP'), 20);
     const code = await arriveAndGetCode(hassan, ids[0], 'DROPOFF');
     const other = await request(app).post('/api/tasks/trips/deliver').set(auth(await login('volunteer2@foodrescue.test'))).send({ code, items: ids.map((taskId) => ({ taskId, quantity: 20 })) });
     expect(other.status).toBe(403);

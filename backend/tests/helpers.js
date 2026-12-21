@@ -7,7 +7,7 @@ import { invalidateConfigCache } from '../src/lib/config.js';
 import { createListing } from '../src/modules/listings/listing.service.js';
 import { createRequest } from '../src/modules/matching/request.service.js';
 import { createAllocation, acceptAllocation } from '../src/modules/allocations/allocation.service.js';
-import { claimTask, arrive } from '../src/modules/rescue/rescue.service.js';
+import { claimTask, arrive, confirmPickup } from '../src/modules/rescue/rescue.service.js';
 import { deriveOtp } from '../src/lib/otp.js';
 
 if (!process.env.DATABASE_URL?.includes('localhost')) {
@@ -95,6 +95,16 @@ export async function claimedScenario(opts) {
   const task = await prisma.rescueTask.findUnique({ where: { id: s.task.id } });
   // The delivery code only exists after "I have arrived" at the NGO: deliveryCode() makes it
   return { ...s, task, pickupCode, rider, deliveryCode: () => arriveAndGetCode(rider, s.task.id, 'DROPOFF') };
+}
+
+/**
+ * The pickup as it really happens: the restaurant / marquee that listed the food enters the
+ * code the collector shows (the collector never enters their own code).
+ */
+export async function giverPickup(taskId, code, quantity, extra = {}) {
+  const t = await prisma.rescueTask.findUniqueOrThrow({ where: { id: taskId }, include: { allocation: { include: { listing: true } } } });
+  const giver = await prisma.user.findUniqueOrThrow({ where: { id: t.allocation.listing.createdById }, include: USER_INCLUDE });
+  return confirmPickup(giver, taskId, { code, quantity, ...extra });
 }
 
 export { prisma };

@@ -60,6 +60,7 @@ function HowItWorks() {
           </div>
         </li>
       ))}
+      <li className="text-ink-soft px-1 text-sm sm:col-span-3">{tr('Their phone is not working? Open the task and press "Collector is here but can\'t show a code": you get a backup code to read out, and they enter it.')}</li>
     </ol>
   );
 }

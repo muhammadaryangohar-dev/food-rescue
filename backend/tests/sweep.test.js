@@ -63,7 +63,7 @@ describe('expire-on-read sweep', () => {
 
   it('late delivery (past safe-until) fails and counts as lost', async () => {
     const s = await claimedScenario();
-    await confirmPickup(await user('volunteer@foodrescue.test'), s.task.id, { code: s.pickupCode, quantity: 20 });
+    await confirmPickup(await user('restaurant@foodrescue.test'), s.task.id, { code: s.pickupCode, quantity: 20 });
     await prisma.surplusListing.update({ where: { id: s.listing.id }, data: { safeUntil: past(), collectionDeadline: past() } });
     const summary = await runSweep();
     expect(summary.failedDeliveries).toBe(1);

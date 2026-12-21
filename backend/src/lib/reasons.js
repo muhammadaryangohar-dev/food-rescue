@@ -6,14 +6,14 @@ export const ORG_REJECTION_REASONS = {
   LICENCE_MISSING: { message: 'No food authority certificate was provided. Upload your Islamabad Food Authority certificate (Islamabad) or Punjab Food Authority certificate (Rawalpindi).' },
   LICENCE_INVALID: { message: 'The licence number or issuing authority could not be verified. Check it matches your licence certificate.' },
   LICENCE_EXPIRED: { message: 'Your food licence has expired. Renew it and update the expiry date.' },
-  LICENCE_NAME_MISMATCH: { message: 'The name on the licence does not match the restaurant name you registered.' },
-  WRONG_AUTHORITY: { message: 'The certificate is from the wrong authority for your city. Islamabad restaurants need an Islamabad Food Authority certificate and Rawalpindi restaurants a Punjab Food Authority certificate.' },
+  LICENCE_NAME_MISMATCH: { message: 'The name on the licence does not match the business name you registered.' },
+  WRONG_AUTHORITY: { message: 'The certificate is from the wrong authority for your city. Islamabad businesses need an Islamabad Food Authority certificate and Rawalpindi businesses a Punjab Food Authority certificate.' },
   DOCUMENT_BLURRY: { message: 'The uploaded document is blurry or unreadable. Upload a clearer picture.' },
   ADDRESS_UNVERIFIED: { message: 'We could not confirm the business at the address or area you gave.' },
   OUTSIDE_SERVICE_AREA: { message: 'The business is outside Islamabad and Rawalpindi, the only cities we serve for now.' },
   CONTACT_UNREACHABLE: { message: 'We could not reach you on the phone or email you provided.' },
   INCOMPLETE_PROFILE: { message: 'Required details are missing or unclear.' },
-  WRONG_ACCOUNT_TYPE: { message: 'This looks like a household, home kitchen or NGO, not a restaurant. Register with the correct type.' },
+  WRONG_ACCOUNT_TYPE: { message: 'This looks like a household, home kitchen or NGO, not a restaurant or marquee. Register with the correct type.' },
   BAD_CUSTOMER_EXPERIENCE: { message: 'Repeated complaints about this business on FoodRescue.' },
   DUPLICATE_ACCOUNT: { message: 'This business or branch is already registered on another account.', final: true },
   FAKE_OR_MISLEADING: { message: 'The information provided appears false or belongs to another business.', final: true },
@@ -39,7 +39,7 @@ export const RIDER_REJECTION_REASONS = {
 // Why fewer servings changed hands than expected (pickup and delivery)
 export const HANDOVER_REASONS = {
   RIDER_COULD_NOT_CARRY: 'The rider could not carry it all',
-  LESS_FOOD_THAN_LISTED: 'The restaurant had less food than listed',
+  LESS_FOOD_THAN_LISTED: 'The restaurant or marquee had less food than listed',
   FOOD_SPOILED: 'Part of the food had spoiled',
   DAMAGED_ON_THE_WAY: 'Part of the food was damaged on the way',
   COUNTING_ERROR: 'The count was wrong at the other end',
@@ -52,7 +52,7 @@ export const CANCELLATION_REASONS = {
   EMERGENCY: 'Personal emergency',
   TOO_FAR: 'The pickup is further than I thought',
   CLAIMED_BY_MISTAKE: 'I claimed it by mistake',
-  RESTAURANT_CLOSED: 'The restaurant was closed or not ready',
+  RESTAURANT_CLOSED: 'The restaurant or marquee was closed or not ready',
   OTHER: null,
 };
 

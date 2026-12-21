@@ -30,7 +30,7 @@ const NAV = {
   ],
   ngo: [
     ['Today', [['', 'Overview', LayoutDashboard], ['offers', 'Offers', ListChecks], ['deliveries', 'Deliveries', Truck]]],
-    ['Food', [['food', 'Available food', PackageSearch], ['requests', 'Our requests', ClipboardList], ['restaurants', 'Restaurants', Store]]],
+    ['Food', [['food', 'Available food', PackageSearch], ['requests', 'Our requests', ClipboardList], ['restaurants', 'Restaurants & marquees', Store]]],
     ['Organisation', [['riders', 'Food Riders', Bike], ['payouts', 'Rider pay', Wallet], ['impact', 'Impact and fairness', Activity], ['reports', 'Reports', Flag]]],
   ],
   admin: [
