@@ -23,7 +23,7 @@
 //   sweep            PENDING older than RIDER_APPLICATION_EXPIRY_DAYS -> EXPIRED
 import { prisma, TX_OPTIONS } from '../../lib/prisma.js';
 import { recordTransition, ENTITY } from '../../lib/history.js';
-import { notifyUsers, orgUserIds } from '../../lib/notify.js';
+import { notifyUsers, orgUserIds, adminUserIds } from '../../lib/notify.js';
 import { getNumber } from '../../lib/config.js';
 import { orgCanAct } from '../../lib/access.js';
 import { pkDateLabel } from '../../lib/time.js';
@@ -478,10 +478,33 @@ export async function updateLocation(user, { latitude, longitude }) {
 // ---------------------------------------------------------------- pay per ride (items 25 and 9 of the notes)
 
 const PAY_SELECT = {
-  id: true, status: true, fareRs: true, rideDistanceKm: true, farePaidAt: true, updatedAt: true,
+  id: true, status: true, fareRs: true, rideDistanceKm: true, farePaidAt: true, updatedAt: true, tripKey: true, tripKm: true,
+  farePayAnswer: true, farePayAnsweredAt: true, farePayDisputeReason: true,
   volunteer: { select: { id: true, user: { select: { name: true, phone: true } } } },
   allocation: { select: { quantity: true, lostQuantity: true, listing: { select: { description: true, area: true, organisation: { select: { name: true } } } }, request: { select: { ngoId: true, ngo: { select: { name: true } } } } } },
 };
+
+// The rider answers a payment within this many days; after that silence counts as "I got paid"
+export const PAY_ANSWER_DAYS = 7;
+const DAY_MS = 24 * 3_600_000;
+
+/**
+ * Where a ride's payment stands (2026-12-22, testing issue 5):
+ *   TO_PAY           the NGO has not marked it paid
+ *   WAITING          marked paid, the rider has not answered yet (still within 7 days)
+ *   CONFIRMED        the rider said "I got paid"
+ *   AUTO_CONFIRMED   marked paid more than 7 days ago and the rider never answered
+ *   DISPUTED         the rider said "Not paid": open until the NGO pays again or the admin decides
+ * Derived when read, so the 7-day rule needs no background job.
+ */
+export function payState(t, now = new Date()) {
+  if (!t.farePaidAt) return 'TO_PAY';
+  if (t.farePayAnswer === 'DISPUTED') return 'DISPUTED';
+  if (t.farePayAnswer === 'CONFIRMED') return 'CONFIRMED';
+  return now - new Date(t.farePaidAt) > PAY_ANSWER_DAYS * DAY_MS ? 'AUTO_CONFIRMED' : 'WAITING';
+}
+const OWED = ['TO_PAY', 'DISPUTED'];
+
 const payRow = (t) => ({
   taskId: t.id,
   rider: t.volunteer ? { volunteerId: t.volunteer.id, name: t.volunteer.user.name, phone: t.volunteer.user.phone } : null,
@@ -489,7 +512,14 @@ const payRow = (t) => ({
   ngo: t.allocation.request.ngo.name,
   servings: t.allocation.quantity - t.allocation.lostQuantity,
   distanceKm: t.rideDistanceKm, fareRs: t.fareRs, paid: !!t.farePaidAt, paidAt: t.farePaidAt, deliveredAt: t.updatedAt,
+  // Pooled trip: stops with the same tripKey were one ride (shown as one card)
+  tripKey: t.tripKey ?? null, tripKm: t.tripKm ?? null,
+  payState: payState(t),
+  answeredAt: t.farePayAnsweredAt ?? null,
+  disputeReason: t.farePayDisputeReason ?? null,
+  answerBy: t.farePaidAt && !t.farePayAnswer ? new Date(new Date(t.farePaidAt).getTime() + PAY_ANSWER_DAYS * DAY_MS) : null,
 });
+const owedRs = (rows) => rows.filter((r) => OWED.includes(r.payState)).reduce((s, r) => s + r.fareRs, 0);
 
 /** The rider's completed rides and what each NGO owes them. */
 export async function myEarnings(user) {
@@ -498,32 +528,119 @@ export async function myEarnings(user) {
   const rows = tasks.map(payRow);
   return {
     fareTable: fareTable(),
+    tripExtraPickupRs: await getNumber('TRIP_EXTRA_PICKUP_RS'),
     totalRs: rows.reduce((s, r) => s + r.fareRs, 0),
-    unpaidRs: rows.filter((r) => !r.paid).reduce((s, r) => s + r.fareRs, 0),
+    unpaidRs: owedRs(rows),
     rides: rows,
   };
 }
 
-/** What the NGO owes its riders (paid = true / false / all). */
+/**
+ * What the NGO owes its riders. paid = 'false': still to pay, including disputed rides
+ * (the rider said the money did not arrive); 'true': paid and not disputed; omitted: all.
+ */
 export async function ngoPayouts(user, { paid } = {}) {
   const ngoId = ngoOf(user);
   const where = { status: 'DELIVERED', collectorType: 'VOLUNTEER', fareRs: { not: null }, allocation: { request: { ngoId } } };
-  if (paid === 'true') where.farePaidAt = { not: null };
-  if (paid === 'false') where.farePaidAt = null;
+  if (paid === 'true') Object.assign(where, { farePaidAt: { not: null }, OR: [{ farePayAnswer: null }, { farePayAnswer: 'CONFIRMED' }] });
+  if (paid === 'false') where.OR = [{ farePaidAt: null }, { farePayAnswer: 'DISPUTED' }];
   const tasks = await prisma.rescueTask.findMany({ where, select: PAY_SELECT, orderBy: { updatedAt: 'desc' }, take: 500 });
   const rows = tasks.map(payRow);
-  return { fareTable: fareTable(), unpaidRs: rows.filter((r) => !r.paid).reduce((s, r) => s + r.fareRs, 0), rides: rows };
+  return { fareTable: fareTable(), tripExtraPickupRs: await getNumber('TRIP_EXTRA_PICKUP_RS'), unpaidRs: owedRs(rows), rides: rows };
+}
+
+/**
+ * The rider answers a payment the NGO marked: "I got paid" (CONFIRMED) or "Not paid"
+ * (DISPUTED, with a reason). A dispute is shown to the NGO and the admins at once.
+ * Within 7 days of the NGO marking it paid; a disputed ride can still be confirmed later
+ * (the money arrived after all).
+ */
+export async function answerPayment(user, { taskIds, answer, reason }) {
+  const profile = profileOf(user);
+  const tasks = await prisma.rescueTask.findMany({ where: { id: { in: taskIds } }, select: { ...PAY_SELECT, volunteerId: true } });
+  if (tasks.length !== taskIds.length || tasks.some((t) => t.volunteerId !== profile.id)) throw notFound('Ride');
+  const now = new Date();
+  for (const t of tasks) {
+    const state = payState(t, now);
+    if (state === 'TO_PAY') throw conflict('The NGO has not marked this ride as paid yet');
+    if (answer === 'CONFIRMED' && state === 'CONFIRMED') continue;
+    if (answer === 'DISPUTED' && state !== 'WAITING') {
+      throw conflict(state === 'AUTO_CONFIRMED'
+        ? `More than ${PAY_ANSWER_DAYS} days have passed, so this payment counts as received. Contact an administrator if the money never came.`
+        : state === 'DISPUTED' ? 'You already said this ride was not paid' : 'You already confirmed this payment');
+    }
+    if (answer === 'CONFIRMED' && state === 'AUTO_CONFIRMED') continue;
+  }
+  const changing = tasks.filter((t) => payState(t, now) !== 'CONFIRMED' && payState(t, now) !== 'AUTO_CONFIRMED');
+  if (!changing.length) return { answered: 0 };
+  await prisma.$transaction(async (tx) => {
+    for (const t of changing) {
+      await tx.rescueTask.update({
+        where: { id: t.id },
+        data: answer === 'CONFIRMED'
+          ? { farePayAnswer: 'CONFIRMED', farePayAnsweredAt: now, farePayDisputeReason: null }
+          : { farePayAnswer: 'DISPUTED', farePayAnsweredAt: now, farePayDisputeReason: reason },
+      });
+      await recordTransition(tx, { entity: ENTITY.TASK, entityId: t.id, from: 'DELIVERED', to: 'DELIVERED', reason: answer === 'CONFIRMED' ? `Rider confirmed the payment of Rs ${t.fareRs}` : `Rider says Rs ${t.fareRs} was not paid: ${reason}`, actorUserId: user.id });
+    }
+    const ngoIds = [...new Set(changing.map((t) => t.allocation.request.ngoId))];
+    const rs = changing.reduce((s, t) => s + t.fareRs, 0);
+    for (const ngoId of ngoIds) {
+      const mine = changing.filter((t) => t.allocation.request.ngoId === ngoId);
+      const sum = mine.reduce((s, t) => s + t.fareRs, 0);
+      await notifyUsers(tx, await orgUserIds(tx, ngoId), answer === 'CONFIRMED'
+        ? { type: 'RIDER_PAY_CONFIRMED', message: `${user.name} confirmed receiving Rs ${sum} for ${mine.length} ride(s).`, link: '/ngo/payouts' }
+        : { type: 'RIDER_PAY_DISPUTED', message: `${user.name} says Rs ${sum} for ${mine.length} ride(s) was not paid: "${reason}". Check and pay again, or contact the rider.`, link: '/ngo/payouts' });
+    }
+    if (answer === 'DISPUTED') {
+      await notifyUsers(tx, await adminUserIds(tx), { type: 'RIDER_PAY_DISPUTED', message: `Payment dispute: ${user.name} says Rs ${rs} for ${changing.length} ride(s) was not paid.`, link: '/admin/reports' });
+    }
+  }, TX_OPTIONS);
+  return { answered: changing.length };
+}
+
+/** Admins: every open payment dispute, oldest first. */
+export async function payDisputes() {
+  const tasks = await prisma.rescueTask.findMany({ where: { farePayAnswer: 'DISPUTED' }, select: PAY_SELECT, orderBy: { farePayAnsweredAt: 'asc' }, take: 200 });
+  return tasks.map(payRow);
+}
+
+/**
+ * An admin settles a dispute after talking to both sides: PAID closes it as received;
+ * NOT_PAID puts the ride back to "to pay" for the NGO. Both sides are told.
+ */
+export async function resolvePayDispute(admin, taskId, { outcome, note }) {
+  const t = await prisma.rescueTask.findUnique({ where: { id: taskId }, select: { ...PAY_SELECT, volunteer: { select: { id: true, userId: true, user: { select: { name: true, phone: true } } } } } });
+  if (!t) throw notFound('Ride');
+  if (t.farePayAnswer !== 'DISPUTED') throw conflict('This ride has no open payment dispute');
+  const now = new Date();
+  await prisma.$transaction(async (tx) => {
+    await tx.rescueTask.update({
+      where: { id: taskId },
+      data: outcome === 'PAID'
+        ? { farePayAnswer: 'CONFIRMED', farePayAnsweredAt: now, farePayDisputeReason: null }
+        : { farePaidAt: null, farePayAnswer: null, farePayAnsweredAt: null, farePayDisputeReason: null },
+    });
+    await recordTransition(tx, { entity: ENTITY.TASK, entityId: taskId, from: 'DELIVERED', to: 'DELIVERED', reason: `Admin settled the payment dispute: ${outcome === 'PAID' ? 'paid' : 'not paid, back to the NGO to pay'}. ${note}`, actorUserId: admin.id });
+    const message = outcome === 'PAID'
+      ? `An administrator closed the payment dispute for task #${taskId} as paid (Rs ${t.fareRs}). ${note}`
+      : `An administrator found that task #${taskId} (Rs ${t.fareRs}) was not paid. It is back on the NGO's "to pay" list. ${note}`;
+    await notifyUsers(tx, [t.volunteer?.userId].filter(Boolean), { type: 'RIDER_PAY_SETTLED', message, link: '/rider/earnings' });
+    await notifyUsers(tx, await orgUserIds(tx, t.allocation.request.ngoId), { type: 'RIDER_PAY_SETTLED', message, link: '/ngo/payouts' });
+  }, TX_OPTIONS);
+  return { taskId, outcome };
 }
 
 /** The NGO records that it paid these rides (outside the app). */
 export async function markPaid(user, taskIds) {
   const ngoId = ngoOf(user);
-  const tasks = await prisma.rescueTask.findMany({ where: { id: { in: taskIds } }, select: { id: true, status: true, fareRs: true, farePaidAt: true, volunteer: { select: { userId: true } }, allocation: { select: { request: { select: { ngoId: true } } } } } });
+  const tasks = await prisma.rescueTask.findMany({ where: { id: { in: taskIds } }, select: { id: true, status: true, fareRs: true, farePaidAt: true, farePayAnswer: true, volunteer: { select: { userId: true } }, allocation: { select: { request: { select: { ngoId: true } } } } } });
   if (tasks.length !== taskIds.length || tasks.some((t) => t.allocation.request.ngoId !== ngoId)) throw notFound('Ride');
   if (tasks.some((t) => t.status !== 'DELIVERED' || t.fareRs === null)) throw conflict('Only completed deliveries are paid');
   const now = new Date();
-  const toPay = tasks.filter((t) => !t.farePaidAt);
-  await prisma.rescueTask.updateMany({ where: { id: { in: toPay.map((t) => t.id) } }, data: { farePaidAt: now } });
+  // A disputed ride can be marked paid again once the NGO has paid: the rider answers again
+  const toPay = tasks.filter((t) => !t.farePaidAt || t.farePayAnswer === 'DISPUTED');
+  await prisma.rescueTask.updateMany({ where: { id: { in: toPay.map((t) => t.id) } }, data: { farePaidAt: now, farePayAnswer: null, farePayAnsweredAt: null, farePayDisputeReason: null } });
   const byRider = new Map();
   for (const t of toPay) byRider.set(t.volunteer?.userId, (byRider.get(t.volunteer?.userId) ?? 0) + t.fareRs);
   for (const [userId, rs] of byRider) {

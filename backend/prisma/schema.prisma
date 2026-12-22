@@ -697,6 +697,11 @@ model RescueTask {
   rideDistanceKm        Float?        @map("ride_distance_km")
   fareRs                Int?          @map("fare_rs")
   farePaidAt            DateTime?     @map("fare_paid_at")
+  // The rider's answer after the NGO marks the ride paid (2026-12-22): CONFIRMED or DISPUTED.
+  // No answer within 7 days counts as confirmed (worked out when read, not stored)
+  farePayAnswer         String?       @map("fare_pay_answer")
+  farePayAnsweredAt     DateTime?     @map("fare_pay_answered_at")
+  farePayDisputeReason  String?       @map("fare_pay_dispute_reason")
   // Pooled trip: tasks claimed together share a key and the whole route's length; the
   // trip is paid once by that length, split over its delivered stops
   tripKey               String?       @map("trip_key")

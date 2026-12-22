@@ -3,12 +3,14 @@
 // records what is owed and when the NGO marks it paid (backend/src/lib/fares.js).
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Bike, Building2, ChevronRight, CircleCheck, Clock3, Route as RouteIcon, Sparkles, Trophy, Wallet } from 'lucide-react';
+import { Bike, Building2, ChevronRight, CircleAlert, CircleCheck, Clock3, Route as RouteIcon, Sparkles, Trophy, Wallet } from 'lucide-react';
 import { riderApi } from '../../api/index.js';
 import { useT } from '../../context/PreferencesContext.jsx';
 import { useApi, useTitle } from '../../hooks/useApi.js';
+import { useAction } from '../../context/ToastContext.jsx';
+import { OWED_STATES, PAY_STATE, groupRides } from '../../lib/pay.js';
 import { date, dayShort, num } from '../../lib/format.js';
-import { Async, CountUp, EmptyState, Figures, Pagination, Tabs, Tag, usePages, cx } from '../../components/ui/index.jsx';
+import { Async, Button, ConfirmDialog, CountUp, EmptyState, Figures, Pagination, Tabs, Tag, usePages, cx } from '../../components/ui/index.jsx';
 import { Avatar, Board } from '../../components/ui/dashboard.jsx';
 import ChartPanel, { SERIES } from '../../components/domain/Chart.jsx';
 import { BadgeShelf, Title } from './RiderPages.jsx';
@@ -40,7 +42,7 @@ function byNgo(rides) {
   const map = new Map();
   for (const r of rides) {
     const row = map.get(r.ngo) ?? { ngo: r.ngo, paid: 0, owed: 0, rides: 0 };
-    row[r.paid ? 'paid' : 'owed'] += r.fareRs ?? 0;
+    row[OWED_STATES.includes(r.payState) ? 'owed' : 'paid'] += r.fareRs ?? 0;
     row.rides += 1;
     map.set(r.ngo, row);
   }
@@ -100,39 +102,83 @@ function OwedByNgo({ rides }) {
   );
 }
 
-function Rides({ rides }) {
+/** The rider's answer once the NGO has marked a ride (or a whole trip) paid. */
+function PayAnswer({ item, onDone }) {
+  const t = useT();
+  const [run, pending] = useAction();
+  const [asking, setAsking] = useState(false);
+  const ids = item.idsIn(['WAITING', 'DISPUTED']);
+  const answer = (kind, reason) => run(() => riderApi.answerPay(ids, kind, reason), {
+    success: kind === 'CONFIRMED' ? t('Thank you. The NGO can see you were paid.') : t('The NGO and the admin have been told the money did not arrive.'),
+    onDone,
+  });
+  if (item.payState === 'WAITING') {
+    return (
+      <div className="border-line flex flex-wrap items-center gap-2 border-t px-4 py-3">
+        <p className="text-ink-soft mr-auto text-[0.82rem]">{t('The NGO says it paid you. Did the money arrive?')}{item.answerBy && ` ${t('Answer by {date}.', { date: date(item.answerBy) })}`}</p>
+        <Button size="sm" loading={!!pending} onClick={() => answer('CONFIRMED')}><CircleCheck size={15} aria-hidden />{t('I got paid')}</Button>
+        <Button size="sm" variant="quiet" onClick={() => setAsking(true)}>{t('Not paid')}</Button>
+        <ConfirmDialog open={asking} onClose={() => setAsking(false)} title={t('The money did not arrive?')} confirmLabel={t('Tell the NGO')} danger pending={!!pending}
+          reason={{ label: t('What happened?'), required: true, minLength: 3 }}
+          onConfirm={async (reason) => { await answer('DISPUTED', reason); return true; }}>
+          {t('The NGO and the admin will see your message, and the ride stays open until it is settled.')}
+        </ConfirmDialog>
+      </div>
+    );
+  }
+  if (item.payState === 'DISPUTED') {
+    return (
+      <div className="border-line flex flex-wrap items-center gap-2 border-t px-4 py-3">
+        <p className="text-danger mr-auto text-[0.82rem]">{t('You said: "{reason}". The NGO and the admin are looking at it.', { reason: item.disputeReason ?? '' })}</p>
+        <Button size="sm" variant="quiet" loading={!!pending} onClick={() => answer('CONFIRMED')}>{t('The money has arrived now')}</Button>
+      </div>
+    );
+  }
+  return null;
+}
+
+function Rides({ rides, onChanged }) {
   const t = useT();
   const [show, setShow] = useState('all');
-  const shown = useMemo(() => rides.filter((r) => show === 'all' || (show === 'owed' ? !r.paid : r.paid)), [rides, show]);
+  const items = useMemo(() => groupRides(rides), [rides]);
+  const shown = useMemo(() => items.filter((r) => show === 'all' || (show === 'owed' ? r.owed : !r.owed)), [items, show]);
   const paging = usePages(shown, 8);
   return (
     <section aria-labelledby="rides">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <h2 id="rides" className="flex items-center gap-2.5 text-[1.15rem]"><span className="icon-chip sm" data-tone="green"><Bike size={16} strokeWidth={2} aria-hidden /></span>{t('Your rides')}</h2>
         <Tabs label={t('Show')} value={show} onChange={(v) => { setShow(v); paging.setPage(1); }} options={[
-          ['all', t('All'), rides.length], ['owed', t('To be paid'), rides.filter((r) => !r.paid).length], ['paid', t('Paid'), rides.filter((r) => r.paid).length],
+          ['all', t('All'), items.length], ['owed', t('To be paid'), items.filter((r) => r.owed).length], ['paid', t('Paid'), items.filter((r) => !r.owed).length],
         ]} />
       </div>
       {shown.length === 0 ? <EmptyState compact icon={CircleCheck} title={show === 'owed' ? t('Nothing waiting to be paid') : t('No paid rides yet')} /> : (
         <>
-          <ul key={`${show}-${paging.page}`} className="stagger grid gap-3 xl:grid-cols-2">
-            {paging.slice.map((r) => (
-              <li key={r.taskId} className="min-w-0">
-                <Link to={`/rider/tasks/${r.taskId}`} className="panel flex h-full items-center gap-3 p-4">
-                  <span className="icon-chip" data-tone={r.paid ? 'green' : 'clay'}>{r.paid ? <CircleCheck size={19} strokeWidth={2} aria-hidden /> : <Bike size={19} strokeWidth={2} aria-hidden />}</span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate font-semibold">{r.from} → {r.ngo}</span>
-                    <span className="text-ink-soft block text-sm">
-                      {date(r.deliveredAt)}{r.distanceKm != null && ` · ${num(r.distanceKm)} km`} · {t('{n} servings', { n: num(r.servings) })}
+          <ul key={`${show}-${paging.page}`} className="stagger grid gap-3">
+            {paging.slice.map((r) => {
+              const look = PAY_STATE[r.payState] ?? PAY_STATE.TO_PAY;
+              const good = r.payState === 'CONFIRMED' || r.payState === 'AUTO_CONFIRMED';
+              return (
+                <li key={r.key} className={cx('panel min-w-0 overflow-hidden', r.payState === 'DISPUTED' && '!border-danger/40')}>
+                  <Link to={`/rider/tasks/${r.taskIds[0]}`} className="flex items-center gap-3 p-4 transition-colors hover:bg-sand/50">
+                    <span className="icon-chip" data-tone={good ? 'green' : r.payState === 'DISPUTED' ? 'red' : 'clay'}>
+                      {good ? <CircleCheck size={19} strokeWidth={2} aria-hidden /> : r.payState === 'DISPUTED' ? <CircleAlert size={19} strokeWidth={2} aria-hidden /> : r.isTrip ? <RouteIcon size={19} strokeWidth={2} aria-hidden /> : <Bike size={19} strokeWidth={2} aria-hidden />}
                     </span>
-                  </span>
-                  <span className="shrink-0 text-right">
-                    <span className={cx('font-display block text-lg leading-tight font-bold tabular-nums', r.paid ? 'text-green' : 'text-clay-ink')}>Rs {num(r.fareRs)}</span>
-                    {r.paid ? <Tag tone="good" className="mt-1">{t('Paid')}</Tag> : <Tag tone="active" icon={Clock3} className="mt-1">{t('To be paid')}</Tag>}
-                  </span>
-                </Link>
-              </li>
-            ))}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-semibold">{r.isTrip ? t('Pooled trip → {ngo}', { ngo: r.ngo }) : `${r.from[0]} → ${r.ngo}`}</span>
+                      {r.isTrip && <span className="text-ink-soft block truncate text-[0.82rem]">{t('From {names}', { names: r.from.join(', ') })}</span>}
+                      <span className="text-ink-soft block text-sm">
+                        {date(r.deliveredAt)}{r.isTrip && ` · ${t('{n} pickups', { n: r.rides.length })}`}{r.distanceKm != null && ` · ${num(r.distanceKm)} km`} · {t('{n} servings', { n: num(r.servings) })}
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-right">
+                      <span className={cx('font-display block text-lg leading-tight font-bold tabular-nums', good ? 'text-green' : 'text-clay-ink')}>Rs {num(r.fareRs)}</span>
+                      <Tag tone={look.tone} icon={r.payState === 'TO_PAY' ? Clock3 : undefined} className="mt-1">{t(r.payState === 'TO_PAY' ? 'To be paid' : r.payState === 'WAITING' ? 'Paid: please confirm' : r.payState === 'DISPUTED' ? 'You said not paid' : look.label)}</Tag>
+                    </span>
+                  </Link>
+                  <PayAnswer item={r} onDone={onChanged} />
+                </li>
+              );
+            })}
           </ul>
           {paging.pages > 1 && <div className="panel mt-3 overflow-hidden"><Pagination {...paging} onChange={paging.setPage} /></div>}
         </>
@@ -141,7 +187,7 @@ function Rides({ rides }) {
   );
 }
 
-function FareTable({ rows }) {
+function FareTable({ rows, extraPickupRs }) {
   const t = useT();
   return (
     <Board title={t('How pay is worked out')} description={t('Your NGO pays you for every completed delivery, by road distance. No delivery, no pay.')} icon={RouteIcon} className="h-full">
@@ -154,6 +200,7 @@ function FareTable({ rows }) {
           </li>
         ))}
       </ul>
+      {extraPickupRs > 0 && <p className="text-ink-soft mt-3 text-sm">{t('Pooled trip: one fare for the whole route, plus Rs {rs} for each extra pickup.', { rs: num(extraPickupRs) })}</p>}
     </Board>
   );
 }
@@ -179,7 +226,7 @@ export default function Earnings() {
                 t('The NGO pays you and marks the ride as paid.'),
               ]}
               action={<Link to="/rider/available" className="btn btn-primary btn-lg">{t('Find tasks')}</Link>} />
-            <FareTable rows={data.fareTable} />
+            <FareTable rows={data.fareTable} extraPickupRs={data.tripExtraPickupRs} />
           </div>
         ) : (
           <div className="grid gap-5">
@@ -197,7 +244,7 @@ export default function Earnings() {
               </div>
               <OwedByNgo rides={data.rides} />
             </div>
-            <Rides rides={data.rides} />
+            <Rides rides={data.rides} onChanged={query.reload} />
             <div className="grid items-stretch gap-5 lg:grid-cols-2">
               {record.data && (
                 <Board title={t('Your highlights')} icon={Sparkles} tone="clay" className="h-full"
@@ -208,7 +255,7 @@ export default function Earnings() {
                   <Link to="/rider/record" className="link mt-4 inline-flex min-h-12 items-center gap-1 text-sm">{t('My record')}<ChevronRight size={15} aria-hidden /></Link>
                 </Board>
               )}
-              <FareTable rows={data.fareTable} />
+              <FareTable rows={data.fareTable} extraPickupRs={data.tripExtraPickupRs} />
             </div>
           </div>
         ))}

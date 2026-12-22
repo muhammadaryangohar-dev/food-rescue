@@ -29,7 +29,7 @@ import { deriveOtp, otpMatches, newNonce, hashOtp } from '../../lib/otp.js';
 import { ownsListing, ownsRequest, isCollector, isVerified } from '../../lib/access.js';
 import { maskLocation } from '../../lib/privacy.js';
 import { distanceBetween, prepareRoutes, roadPath } from '../../lib/geo.js';
-import { fareForKm } from '../../lib/fares.js';
+import { fareForKm, tripFare } from '../../lib/fares.js';
 import { HANDOVER_REASONS, CANCELLATION_REASONS, reasonText } from '../../lib/reasons.js';
 import { isLateCancellation, recordCancellation, suspendAtNgo } from '../../lib/cancellations.js';
 import { AppError, badRequest, conflict, forbidden, gone, locked, notFound } from '../../lib/errors.js';
@@ -38,6 +38,7 @@ import { closeListingIfDone, urgency } from '../listings/listing.service.js';
 import { fulfilIfComplete } from '../matching/request.service.js';
 import { triggerMatching } from '../matching/matching.trigger.js';
 import { riderContext, activeTaskCount, blockReason, fitsVehicle, capacityError, inReach, isOwnTask, distanceFromRider } from './eligibility.js';
+import { planRoute } from './trip.service.js';
 
 export const TASK_INCLUDE = {
   allocation: {
@@ -570,6 +571,27 @@ async function flagShortfall(tx, task, handover, pickedUp, delivered) {
   });
 }
 
+// ---------------------------------------------------------------- pooled trip route
+
+/** The trip's stops that still count (not cancelled) and its route length (road when cached). */
+async function tripRoute(db, tripKey) {
+  const stops = await db.rescueTask.findMany({ where: { tripKey, status: { not: 'CANCELLED' } }, include: TASK_INCLUDE, orderBy: { id: 'asc' } });
+  if (!stops.length) return { stops, km: null };
+  return { stops, km: planRoute(stops, 25).totalKm };
+}
+
+/** Before the lock: fetch the road distances between a trip's pickups and to its NGO. */
+async function warmTripRoutes(tripKey) {
+  if (!tripKey) return;
+  const stops = await prisma.rescueTask.findMany({ where: { tripKey, status: { not: 'CANCELLED' } }, include: TASK_INCLUDE });
+  const pairs = [];
+  for (const a of stops) {
+    pairs.push([point(a.allocation.listing), point(a.allocation.request.ngo)]);
+    for (const b of stops) if (a.id !== b.id) pairs.push([point(a.allocation.listing), point(b.allocation.listing)]);
+  }
+  await prepareRoutes(pairs);
+}
+
 /**
  * Backup pickup code (2026-12-21): the collector is at the counter but cannot show the pickup
  * code (dead phone, no internet). The restaurant / marquee makes a backup code, valid
@@ -690,6 +712,7 @@ export async function confirmDelivery(user, id, { code, quantity, reasonCode, no
   // Road distance for the fare, fetched before taking the lock (never inside it)
   const before = await loadTask(prisma, id);
   await prepareRoutes([[point(before.allocation.listing), point(before.allocation.request.ngo)]]);
+  await warmTripRoutes(before.tripKey);
 
   const out = await withAllocationLock(async (tx) => {
     await sweepLocked(tx);
@@ -746,14 +769,20 @@ async function recordDeliveryLocked(tx, user, task, { quantity, reasonCode, note
     data: { taskId: id, type: 'DELIVERY', quantity, recordedById: user.id, giverQuantity: quantity, giverReason: reason, ...(selfCollect ? { receiverQuantity: quantity } : {}) },
   });
   // Rider pay: per completed ride, by road distance (straight line if not known yet).
-  // A pooled trip is ONE ride: its fare follows the whole route's length and is shared
-  // equally by the trip's stops, each stop paying its share when it is delivered.
+  // A pooled trip is ONE ride (2026-12-22): the whole route is measured again now, at
+  // delivery, with the road distances fetched before the lock; its fare is the route's
+  // distance fare plus a bonus per extra pickup, shared by the stops that were not cancelled.
   let fare = {};
   // No food delivered, no ride to pay (the NGO pays for completed deliveries only)
   if (task.collectorType === 'VOLUNTEER' && quantity > 0) {
-    if (task.tripKey && task.tripKm != null) {
-      const stops = await tx.rescueTask.count({ where: { tripKey: task.tripKey } });
-      fare = { rideDistanceKm: Math.round(task.tripKm * 10) / 10, fareRs: Math.round(fareForKm(task.tripKm) / Math.max(1, stops)) };
+    if (task.tripKey) {
+      const { stops, km } = await tripRoute(tx, task.tripKey);
+      const routeKm = km ?? task.tripKm;
+      const share = routeKm == null ? null : tripFare(routeKm, stops.map((t) => t.id), task.id, await getNumber('TRIP_EXTRA_PICKUP_RS', tx));
+      if (share) {
+        fare = { rideDistanceKm: Math.round(routeKm * 10) / 10, fareRs: share.shareRs };
+        await tx.rescueTask.updateMany({ where: { tripKey: task.tripKey }, data: { tripKm: routeKm } });
+      }
     } else {
       const route = distanceBetween(point(allocation.listing), point(allocation.request.ngo));
       if (route.km !== null) fare = { rideDistanceKm: Math.round(route.km * 10) / 10, fareRs: fareForKm(route.km) };
@@ -786,6 +815,7 @@ export async function deliverTrip(user, { code, items }) {
   const ids = items.map((i) => i.taskId);
   const before = await Promise.all(ids.map((id) => loadTask(prisma, id)));
   await prepareRoutes(before.map((t) => [point(t.allocation.listing), point(t.allocation.request.ngo)]));
+  await warmTripRoutes(before[0]?.tripKey);
 
   const out = await withAllocationLock(async (tx) => {
     await sweepLocked(tx);

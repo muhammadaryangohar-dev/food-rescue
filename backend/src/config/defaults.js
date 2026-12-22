@@ -29,6 +29,7 @@ export const CONFIG_DEFAULTS = {
   RIDER_FREE_CANCEL_MINUTES: { value: '5', description: 'A rider may give a task back within this many minutes of claiming it (before arriving) without penalty' },
   RIDER_CANCEL_WINDOW_DAYS: { value: '30', description: 'Days over which late cancellations are counted' },
   RIDER_CANCEL_WARNING: { value: '2', description: 'Late cancellations (within the window) that give the rider a warning' },
+  TRIP_EXTRA_PICKUP_RS: { value: '100', description: 'Pooled trip: rupees added to the trip fare for each pickup after the first (shared by the stops), so pooling never pays less than single rides' },
   TRIP_MAX_SPREAD_KM: { value: '8', description: 'A pooled trip only groups pickups within this many km of each other (farther ones become another trip)' },
   RIDER_CHECK_HOURS: { value: '24', description: 'Admins are reminded about a new rider still waiting for the admin check after this many hours' },
   RIDER_CANCEL_BLOCK: { value: '3', description: "Late cancellations (within the window) after which the task's NGO blocks the rider until it lifts the block" },

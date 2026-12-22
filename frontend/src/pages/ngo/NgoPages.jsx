@@ -13,6 +13,7 @@ import { basePath } from '../../lib/routes.js';
 import { changedFields, requestBody } from '../../lib/payloads.js';
 import { dateTime, fromLocalInput, num, servings, toLocalInput } from '../../lib/format.js';
 import { NGO_TYPE_LABEL } from '../../lib/constants.js';
+import { OWED_STATES, PAY_STATE, groupRides } from '../../lib/pay.js';
 import { isWhole } from '../../lib/validate.js';
 import {
   Async, Button, ButtonLink, ConfirmDialog, DataTable, EmptyState, Facts, Field, FormError, Input, Modal, Notice, PageHeader, Panel,
@@ -726,46 +727,64 @@ export function RiderPayouts() {
   const t = useT();
   const [paid, setPaid] = useState('false');
   const query = useApi(() => riderApi.payouts(paid === 'all' ? undefined : paid === 'true'), [paid]);
-  const [selected, setSelected] = useState([]);
+  const [selected, setSelected] = useState([]); // group keys
   const [run, pending] = useAction();
-  const toggle = (id) => setSelected((list) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]));
+  const toggle = (key) => setSelected((list) => (list.includes(key) ? list.filter((x) => x !== key) : [...list, key]));
   const fareText = (x) => (x.toKm ? t('{from}-{to} km: Rs {rs}', { from: x.fromKm, to: x.toKm, rs: x.rs }) : t('over {from} km: Rs {rs} + Rs {extra}/km', { from: x.fromKm, rs: x.rs, extra: x.perExtraKm }));
   return (
     <>
-      <PageHeader icon={Wallet} title={t('Rider pay')} description={t('You pay your riders for every completed delivery, by distance. Mark rides as paid once you have paid them (outside the app).')} />
+      <PageHeader icon={Wallet} title={t('Rider pay')} description={t('You pay your riders for every completed delivery, by distance. Mark rides as paid once you have paid them (outside the app); the rider then confirms the money arrived.')} />
       <div className="mb-4"><Tabs label={t('Filter')} value={paid} onChange={(v) => { setPaid(v); setSelected([]); }} options={[['false', t('To pay')], ['true', t('Paid')], ['all', t('All')]]} /></div>
       <Async query={query} loadingLabel={t('Loading rides')}>
         {(data) => {
-          const selectedRs = data.rides.filter((r) => selected.includes(r.taskId)).reduce((s, r) => s + r.fareRs, 0);
-          const riders = new Set(data.rides.filter((r) => !r.paid).map((r) => r.rider?.name)).size;
+          const items = groupRides(data.rides);
+          const chosen = items.filter((g) => selected.includes(g.key));
+          const chosenIds = chosen.flatMap((g) => g.idsIn(OWED_STATES));
+          const chosenRs = chosen.reduce((s, g) => s + g.rides.filter((r) => OWED_STATES.includes(r.payState)).reduce((x, r) => x + r.fareRs, 0), 0);
+          const owed = items.filter((g) => g.owed);
+          const disputed = items.filter((g) => g.payState === 'DISPUTED');
           return (
             <>
               <Figures className="mb-4" items={[
                 { label: t('Still to pay'), value: `Rs ${num(data.unpaidRs)}`, icon: Wallet, chip: 'clay', tone: data.unpaidRs > 0 ? 'warn' : undefined },
-                { label: t('Rides to pay'), value: data.rides.filter((r) => !r.paid).length, icon: Truck, chip: 'blue' },
-                { label: t('Riders waiting'), value: riders, icon: Bike, chip: 'violet' },
+                { label: t('Rides to pay'), value: owed.length, note: disputed.length ? t('{n} the rider says not paid', { n: disputed.length }) : undefined, icon: Truck, chip: 'blue' },
+                { label: t('Riders waiting'), value: new Set(owed.map((g) => g.rider?.name)).size, icon: Bike, chip: 'violet' },
               ]} />
+              {disputed.length > 0 && (
+                <Notice tone="warn" className="mb-4" title={t('{n} payment(s) the rider says did not arrive', { n: disputed.length })}>
+                  {t('Check your payment record. If you paid, contact the rider; if not, pay and mark the ride paid again. The admin can also settle it.')}
+                </Notice>
+              )}
               <div className="panel mb-5 flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
                 <span className="inline-flex items-center gap-2 text-[0.85rem] font-semibold"><span className="icon-chip sm" data-tone="green"><Route size={15} aria-hidden /></span>{t('Fare by distance')}</span>
                 <div className="flex flex-wrap gap-1.5">{data.fareTable.map((x) => <Tag key={x.fromKm} tone="neutral" icon={false}>{fareText(x)}</Tag>)}</div>
+                {data.tripExtraPickupRs > 0 && <span className="text-ink-soft text-[0.82rem]">{t('Pooled trip: one fare for the whole route + Rs {rs} per extra pickup', { rs: num(data.tripExtraPickupRs) })}</span>}
               </div>
-              <DataTable rows={data.rides} rowKey={(r) => r.taskId} empty={(
+              <DataTable rows={items} rowKey={(g) => g.key} empty={(
                 <EmptyState compact icon={Wallet} title={paid === 'false' ? t('All riders are paid') : t('No rides here')}
                   tips={paid === 'false' ? [t('Each completed ride appears here with its fare, worked out from the distance.')] : undefined} />
               )} columns={[
-                { header: '', cell: (r) => (!r.paid ? <input type="checkbox" className="size-4" aria-label={t('Select ride {n}', { n: r.taskId })} checked={selected.includes(r.taskId)} onChange={() => toggle(r.taskId)} /> : null) },
-                { header: t('Rider'), cell: (r) => (r.rider ? <><span className="font-semibold">{r.rider.name}</span>{r.rider.phone && <span className="text-ink-soft block text-[0.82rem]">{r.rider.phone}</span>}</> : '-') },
-                { header: t('Ride'), cell: (r) => <Link className="link" to={`/ngo/tasks/${r.taskId}`}>{r.from} ({r.area})</Link> },
-                { header: t('Delivered'), cell: (r) => dateTime(r.deliveredAt) },
-                { header: t('Distance'), align: 'right', cell: (r) => (r.distanceKm == null ? '-' : `${r.distanceKm} km`) },
-                { header: t('Fare'), align: 'right', cell: (r) => `Rs ${num(r.fareRs)}` },
-                { header: t('Status'), cell: (r) => (r.paid ? <Tag tone="good">{t('Paid')}</Tag> : <Tag tone="warn">{t('To pay')}</Tag>) },
+                { header: '', cell: (g) => (g.owed ? <input type="checkbox" className="size-4" aria-label={t('Select {ride}', { ride: g.isTrip ? t('pooled trip') : t('ride {n}', { n: g.taskIds[0] }) })} checked={selected.includes(g.key)} onChange={() => toggle(g.key)} /> : null) },
+                { header: t('Rider'), cell: (g) => (g.rider ? <><span className="font-semibold">{g.rider.name}</span>{g.rider.phone && <span className="text-ink-soft block text-[0.82rem]">{g.rider.phone}</span>}</> : '-') },
+                { header: t('Ride'), cell: (g) => (g.isTrip ? (
+                  <><span className="inline-flex items-center gap-1.5 font-semibold"><Route size={14} aria-hidden />{t('Pooled trip, {n} pickups', { n: g.rides.length })}</span>
+                    <span className="block text-[0.82rem]">{g.rides.map((r, i) => <span key={r.taskId}>{i > 0 && ', '}<Link className="link" to={`/ngo/tasks/${r.taskId}`}>{r.from}</Link></span>)}</span></>
+                ) : <Link className="link" to={`/ngo/tasks/${g.taskIds[0]}`}>{g.from[0]} ({g.rides[0].area})</Link>) },
+                { header: t('Delivered'), cell: (g) => dateTime(g.deliveredAt) },
+                { header: t('Distance'), align: 'right', cell: (g) => (g.distanceKm == null ? '-' : `${g.distanceKm} km`) },
+                { header: t('Fare'), align: 'right', cell: (g) => <span className="font-semibold">Rs {num(g.fareRs)}</span> },
+                { header: t('Status'), cell: (g) => (
+                  <>
+                    <Tag tone={(PAY_STATE[g.payState] ?? PAY_STATE.TO_PAY).tone}>{t((PAY_STATE[g.payState] ?? PAY_STATE.TO_PAY).label)}</Tag>
+                    {g.payState === 'DISPUTED' && g.disputeReason && <span className="text-danger mt-1 block max-w-[16rem] text-[0.8rem]">&ldquo;{g.disputeReason}&rdquo;</span>}
+                  </>
+                ) },
               ]} />
-              {selected.length > 0 && (
+              {chosenIds.length > 0 && (
                 <div className="panel pop-in border-green/40 sticky bottom-4 mt-4 flex flex-wrap items-center justify-between gap-3 px-4 py-3 shadow-[var(--shadow-lift)]">
-                  <p className="inline-flex items-center gap-2 text-[0.92rem]"><span className="icon-chip sm" data-tone="green"><Wallet size={15} aria-hidden /></span>{t('{n} ride(s) selected', { n: selected.length })} · <strong>Rs {num(selectedRs)}</strong></p>
-                  <Button loading={!!pending} onClick={() => run(() => riderApi.markPaid(selected), { success: (r) => t('Rs {rs} marked as paid for {n} ride(s).', { rs: r.totalRs, n: r.paid }), onDone: async () => { setSelected([]); await query.reload(); } })}>
-                    {t('Mark {n} ride(s) as paid', { n: selected.length })}
+                  <p className="inline-flex items-center gap-2 text-[0.92rem]"><span className="icon-chip sm" data-tone="green"><Wallet size={15} aria-hidden /></span>{t('{n} selected', { n: chosen.length })} · <strong>Rs {num(chosenRs)}</strong></p>
+                  <Button loading={!!pending} onClick={() => run(() => riderApi.markPaid(chosenIds), { success: (r) => t('Rs {rs} marked as paid. The rider will confirm it arrived.', { rs: r.totalRs }), onDone: async () => { setSelected([]); await query.reload(); } })}>
+                    {t('Mark as paid')}
                   </Button>
                 </div>
               )}

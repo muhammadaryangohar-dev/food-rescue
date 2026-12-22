@@ -1,7 +1,7 @@
 // Admin operations: approvals, monitoring and issue reports (the home page is CommandCentre.jsx).
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Activity, BadgeCheck, Building2, Check, CircleCheckBig, CircleX, FileText, Flag, HandHeart, ListChecks, Lock, Package, PencilLine, Shuffle, Store, Truck, UserCheck } from 'lucide-react';
+import { Activity, BadgeCheck, Building2, Check, CircleCheckBig, CircleX, FileText, Flag, HandHeart, ListChecks, Lock, Package, PencilLine, Shuffle, Store, Truck, UserCheck, Wallet } from 'lucide-react';
 import { adminApi, allocationApi, listingApi, reportApi, requestApi, taskApi } from '../../api/index.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useT } from '../../context/PreferencesContext.jsx';
@@ -508,6 +508,49 @@ function Resolve({ report, onClose, onDone }) {
   );
 }
 
+/** Rider pay disputes (2026-12-22): the rider said "Not paid" after the NGO marked a ride paid. */
+function PayDisputes() {
+  const t = useT();
+  const query = useApi(() => adminApi.payDisputes(), [], { poll: 60_000 });
+  const [settling, setSettling] = useState(null); // { ride, outcome }
+  const [run, pending] = useAction();
+  const settle = (note) => run(() => adminApi.resolvePayDispute(settling.ride.taskId, settling.outcome, note), {
+    success: settling.outcome === 'PAID' ? t('Closed as paid. Both sides were told.') : t('Back on the NGO\'s "to pay" list. Both sides were told.'),
+    onDone: query.reload,
+  });
+  return (
+    <section className="mt-8" aria-labelledby="pay-disputes">
+      <h2 id="pay-disputes" className="mb-3 flex items-center gap-2.5 text-[1.05rem]"><span className="icon-chip sm" data-tone="red"><Wallet size={15} aria-hidden /></span>{t('Rider pay disputes')}</h2>
+      <Async query={query} loadingLabel={t('Loading disputes')}>
+        {(rows) => (
+          <DataTable rows={rows} rowKey={(r) => r.taskId} empty={<EmptyState compact icon={Wallet} title={t('No payment disputes')}>{t('When a rider says an NGO did not pay a ride it marked paid, it shows here.')}</EmptyState>} columns={[
+            { header: t('Rider'), cell: (r) => (<><span className="font-semibold">{r.rider?.name ?? '-'}</span>{r.rider?.phone && <span className="text-ink-soft block text-[0.82rem]">{r.rider.phone}</span>}</>) },
+            { header: t('NGO'), cell: (r) => r.ngo },
+            { header: t('Ride'), cell: (r) => (<><Link className="link" to={`/admin/tasks/${r.taskId}`}>#{r.taskId}</Link> {r.from}{r.tripKey && <span className="text-ink-soft block text-[0.8rem]">{t('part of a pooled trip')}</span>}</>) },
+            { header: t('Fare'), align: 'right', cell: (r) => `Rs ${r.fareRs}` },
+            { header: t('Rider says'), cell: (r) => (<><span className="text-danger">&ldquo;{r.disputeReason}&rdquo;</span><span className="text-ink-soft block text-[0.8rem]">{t('Marked paid {date}', { date: dateTime(r.paidAt) })}</span></>) },
+            { header: '', cell: (r) => (
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button size="sm" variant="quiet" onClick={() => setSettling({ ride: r, outcome: 'PAID' })}>{t('Paid after all')}</Button>
+                <Button size="sm" onClick={() => setSettling({ ride: r, outcome: 'NOT_PAID' })}>{t('Not paid')}</Button>
+              </div>
+            ) },
+          ]} />
+        )}
+      </Async>
+      <ConfirmDialog open={!!settling} onClose={() => setSettling(null)} pending={!!pending}
+        title={settling?.outcome === 'PAID' ? t('Close as paid?') : t('Send back to the NGO to pay?')}
+        confirmLabel={settling?.outcome === 'PAID' ? t('Close as paid') : t('Back to "to pay"')}
+        reason={{ label: t('What did you find?'), required: true, minLength: 3, maxLength: 500 }}
+        onConfirm={async (note) => { await settle(note); setSettling(null); return true; }}>
+        {settling?.outcome === 'PAID'
+          ? t('Use this when you saw proof of payment (for example a JazzCash receipt).')
+          : t('The ride goes back on the NGO\'s "to pay" list, and the NGO marks it paid once it really pays.')}
+      </ConfirmDialog>
+    </section>
+  );
+}
+
 export function AdminReports() {
   const t = useT();
   useTitle(t('Reports'));
@@ -532,6 +575,7 @@ export function AdminReports() {
           </div>
         )}
       </Async>
+      <PayDisputes />
       {resolving && <Resolve report={resolving} onClose={() => setResolving(null)} onDone={query.reload} />}
     </>
   );

@@ -103,7 +103,7 @@ describe('6 and 7. pooled trips: split by distance, paid once', () => {
     await release(ids);
   });
 
-  it('a trip of nearby pickups is paid once by its route, shared by its stops', async () => {
+  it('a trip of nearby pickups is paid once by its route plus a bonus per extra pickup, shared by its stops', async () => {
     const ids = await twoTasks('restaurant@foodrescue.test', 'kabul-restaurant@foodrescue.test'); // Blue Area + F-7
     const tok = await login('volunteer@foodrescue.test');
     const rizqId = (await user('ngo@foodrescue.test')).organisationId;
@@ -118,8 +118,10 @@ describe('6 and 7. pooled trips: split by distance, paid once', () => {
     const tasks = await prisma.rescueTask.findMany({ where: { id: { in: ids } } });
     expect(tasks.every((t) => t.status === 'DELIVERED')).toBe(true);
     expect(new Set(tasks.map((t) => t.tripKey)).size).toBe(1);
-    const share = Math.round(fareForKm(tasks[0].tripKm) / 2);
-    expect(tasks.map((t) => t.fareRs)).toEqual([share, share]);
+    // 2026-12-22 (testing issue 8): route fare + Rs 100 for the second pickup, shared equally
+    const total = fareForKm(tasks[0].tripKm) + 100;
+    expect(tasks.map((t) => t.fareRs).reduce((x, y) => x + y, 0)).toBe(total);
+    expect(tasks.map((t) => t.fareRs)).toEqual([total / 2, total / 2]);
   });
 });
 

@@ -23,6 +23,23 @@ export function fareForKm(km) {
   return last.rs + Math.ceil(km - last.upToKm) * FARE_PER_EXTRA_KM;
 }
 
+/**
+ * A pooled trip is ONE ride (decided 2026-12-22, testing issue 8): the distance fare of the
+ * whole route plus `bonusRs` for each pickup after the first. The total is shared by the
+ * stops; the first stop (lowest id) also takes the rounding remainder, so the shares always
+ * add up to the trip fare exactly.
+ * Returns { totalRs, shareRs } for the stop `taskId`, or null when the distance is unknown.
+ */
+export function tripFare(routeKm, stopIds, taskId, bonusRs = 0) {
+  const base = fareForKm(routeKm);
+  if (base === null || !stopIds.length) return null;
+  const ids = [...stopIds].sort((a, b) => a - b);
+  const totalRs = base + Math.max(0, bonusRs) * (ids.length - 1);
+  const each = Math.floor(totalRs / ids.length);
+  const shareRs = each + (taskId === ids[0] ? totalRs - each * ids.length : 0);
+  return { totalRs, shareRs };
+}
+
 /** The table as shown to riders and NGOs. */
 export function fareTable() {
   let from = 0;

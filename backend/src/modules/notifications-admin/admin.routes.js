@@ -8,6 +8,7 @@ import { resolveReport } from '../tracking/report.service.js';
 import { runConcurrencyDemo } from './concurrency-demo.service.js';
 import { compareWeights } from '../matching/matching.compare.js';
 import { reliabilityReport } from '../tracking/reliability.service.js';
+import { payDisputes, resolvePayDispute } from '../riders/rider.service.js';
 import { env } from '../../config/env.js';
 import { AppError } from '../../lib/errors.js';
 import { warmMaps, warmStatus } from '../../lib/geo.js';
@@ -177,6 +178,21 @@ router.patch(
   validate({ params: idParams, body: z.object({ status: z.enum(['UPHELD', 'DISMISSED']), resolutionNote: z.string().trim().min(3).max(1000), reverseDelivery: z.boolean().optional() }) }),
   async (req, res) => {
     res.json(await resolveReport(req.user, req.params.id, req.body));
+  },
+);
+
+// Rider payment disputes (2026-12-22): the rider said "Not paid" after the NGO marked a ride paid
+router.get('/rider-pay/disputes', async (_req, res) => {
+  res.json({ disputes: await payDisputes() });
+});
+router.post(
+  '/rider-pay/:id/resolve',
+  validate({
+    params: z.object({ id: z.coerce.number().int().positive() }),
+    body: z.object({ outcome: z.enum(['PAID', 'NOT_PAID']), note: z.string().trim().min(3, 'Write a short note on what you found').max(500) }).strict(),
+  }),
+  async (req, res) => {
+    res.json(await resolvePayDispute(req.user, req.params.id, req.body));
   },
 );
 

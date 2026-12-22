@@ -44,9 +44,14 @@ These rules come from the team's change list (`FoodRescue_Change_List_Updated.pd
 | POST | `/riders/me/vehicles/:id/activate` | VOLUNTEER | ride with this vehicle (capacity follows it; not while holding a task) |
 | DELETE | `/riders/me/vehicles/:id` | VOLUNTEER | not the active one |
 | PATCH | `/riders/me/location` | VOLUNTEER | `{ latitude, longitude }` from the phone (browser geolocation), e.g. every minute while on duty |
-| GET | `/riders/me/earnings` | VOLUNTEER | completed rides, fares, paid / unpaid |
+| GET | `/riders/me/earnings` | VOLUNTEER | completed rides, fares and `payState` per ride (`TO_PAY`, `WAITING`, `CONFIRMED`, `AUTO_CONFIRMED`, `DISPUTED`), `tripKey` to show a pooled trip as one ride, `tripExtraPickupRs` |
+| POST | `/riders/me/earnings/answer` | VOLUNTEER | `{ taskIds, answer: "CONFIRMED" \| "DISPUTED", reason? }` (2026-12-22): after the NGO marks rides paid, the rider says "I got paid" or "Not paid" (reason required). A dispute notifies the NGO and the admins. No answer within 7 days counts as confirmed; a late dispute is refused (409) |
 | GET | `/riders/organisation/payouts?paid=` | NGO | what the NGO owes its riders |
-| POST | `/riders/organisation/payouts/pay` | NGO | `{ taskIds }`: record that these rides were paid (outside the app) |
+| POST | `/riders/organisation/payouts/pay` | NGO | `{ taskIds }`: record that these rides were paid (outside the app). A disputed ride can be marked paid again: the rider answers again. `GET /riders/organisation/payouts?paid=false` includes disputed rides |
+| GET | `/admin/rider-pay/disputes` | ADMIN | open payment disputes |
+| POST | `/admin/rider-pay/:id/resolve` | ADMIN | `{ outcome: "PAID" \| "NOT_PAID", note }`: close as paid, or send back to the NGO's "to pay" list; both sides are told |
+
+**Pooled trip fare (2026-12-22):** a trip is one ride: the distance fare of the whole route, measured again at delivery with road distances, plus `TRIP_EXTRA_PICKUP_RS` (admin setting, default Rs 100) for each pickup after the first, shared by the stops that were not cancelled (the first stop takes the rounding remainder).
 
 **Claim rules now:** a rider sees and claims **only tasks going to an NGO that approved them** (`403` with `NOT_YOUR_NGO` otherwise). The 15-minute priority is gone. Tasks bigger than the vehicle are **listed** with `fitsYourVehicle: false` but cannot be claimed (`409 OVER_CAPACITY`). `/tasks/available` also gives `distanceFromYouKm` (live location if recent).
 

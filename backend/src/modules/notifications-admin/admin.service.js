@@ -304,7 +304,7 @@ const CONFIG_RANGE = (key) => {
   if (key.startsWith('WEIGHT_')) return [0, 100];
   if (key === 'RIDER_LOW_RATING') return [1, 5];
   if (key === 'AVERAGE_SPEED_KMH') return [1, 120];
-  if (['RIDER_PRIORITY_MINUTES', 'RIDER_FREE_CANCEL_MINUTES', 'HANDOVER_BUFFER_MINUTES', 'RIDER_LATE_UNCLAIM_MINUTES'].includes(key)) return [0, 10000];
+  if (['RIDER_PRIORITY_MINUTES', 'RIDER_FREE_CANCEL_MINUTES', 'HANDOVER_BUFFER_MINUTES', 'RIDER_LATE_UNCLAIM_MINUTES', 'TRIP_EXTRA_PICKUP_RS'].includes(key)) return [0, 10000];
   return [1, 100000];
 };
 

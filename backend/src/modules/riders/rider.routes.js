@@ -73,6 +73,24 @@ router.patch(
 );
 
 // Completed rides and what the NGOs owe (fare table by distance)
+// The rider answers a payment the NGO marked: "I got paid" or "Not paid" (with a reason)
+router.post(
+  '/me/earnings/answer',
+  requireRole('VOLUNTEER'),
+  validate({
+    body: z
+      .object({
+        taskIds: z.array(z.number().int().positive()).min(1).max(100).refine((a) => new Set(a).size === a.length, 'List each ride once'),
+        answer: z.enum(['CONFIRMED', 'DISPUTED']),
+        reason: z.string().trim().min(3, 'Say briefly what happened').max(300).refine((t) => /\p{L}/u.test(t), 'Say what happened in words').optional(),
+      })
+      .strict()
+      .refine((b) => b.answer !== 'DISPUTED' || b.reason, { message: 'Say briefly what happened', path: ['reason'] }),
+  }),
+  async (req, res) => {
+    res.json(await riders.answerPayment(req.user, req.body));
+  },
+);
 router.get('/me/earnings', requireRole('VOLUNTEER'), async (req, res) => {
   res.json({ earnings: await riders.myEarnings(req.user) });
 });

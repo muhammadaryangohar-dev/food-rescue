@@ -110,6 +110,8 @@ export const riderApi = {
   myStatus: () => get('/riders/me/status').then(pick('status')),
   setLocation: (latitude, longitude) => patch('/riders/me/location', { latitude, longitude }),
   earnings: () => get('/riders/me/earnings').then(pick('earnings')),
+  // "I got paid" (CONFIRMED) or "Not paid" (DISPUTED, with a reason) for rides the NGO marked paid
+  answerPay: (taskIds, answer, reason) => post('/riders/me/earnings/answer', { taskIds, answer, ...(reason ? { reason } : {}) }),
   vehicles: () => get('/riders/me/vehicles').then(pick('vehicles')),
   addVehicle: (body) => post('/riders/me/vehicles', body).then(pick('vehicle')),
   activateVehicle: (id) => post(`/riders/me/vehicles/${id}/activate`).then(pick('vehicle')),
@@ -173,6 +175,8 @@ export const insightApi = {
 };
 
 export const adminApi = {
+  payDisputes: () => get('/admin/rider-pay/disputes').then(pick('disputes')),
+  resolvePayDispute: (taskId, outcome, note) => post(`/admin/rider-pay/${taskId}/resolve`, { outcome, note }),
   verifications: (status) => get('/admin/verifications', { status }),
   // extra: { reasonCode, note? } when rejecting (reasons from adminApi.reasons())
   setOrganisation: (id, status, extra = {}) => patch(`/admin/organisations/${id}/verification`, { status, ...extra }),
