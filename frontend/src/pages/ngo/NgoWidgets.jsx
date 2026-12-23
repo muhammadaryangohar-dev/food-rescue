@@ -30,10 +30,6 @@ export function LiveEta({ taskId }) {
   const minutes = toUs ? leg.minutes : (leg.minutes ?? 0) + (route.stops?.minutes ?? 0);
   return (
     <span className="fade-in inline-flex items-center gap-1.5" aria-live="polite">
-      <span className="relative flex size-2.5" aria-hidden>
-        <span className="bg-green absolute inline-flex size-full animate-ping rounded-full opacity-50" />
-        <span className="bg-green relative inline-flex size-2.5 rounded-full" />
-      </span>
       <Tag tone={toUs ? 'active' : 'info'} icon={false}>
         {toUs
           ? t('Arriving in about {n} min · {km} km away', { n: minutes, km: leg.km })

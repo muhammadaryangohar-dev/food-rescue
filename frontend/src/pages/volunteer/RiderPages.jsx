@@ -25,6 +25,7 @@ import LeafletMap from '../../components/domain/Map.jsx';
 import { Deadline, Reliability, VerificationNotice } from '../../components/domain/Common.jsx';
 import { Stars } from '../../components/domain/RatingPanel.jsx';
 import { Avatar, Board, Columns, Shortcuts, Welcome, greeting } from '../../components/ui/dashboard.jsx';
+import { CommandBanner, Glance } from '../admin/CommandCentre.jsx';
 import { claimProblem, taskMarkers } from '../shared/TaskDetail.jsx';
 import { ArrivedButton } from '../../components/domain/Handover.jsx';
 import { ReasonPicker, reasonBody, reasonProblem } from '../../components/domain/Documents.jsx';
@@ -187,13 +188,12 @@ function DutySwitch({ hero }) {
   const toggle = () => run(() => riderApi.setDuty(!on), { success: on ? t('You are off duty.') : t('You are on duty. You can claim tasks now.'), onDone: refresh });
   return (
     <div className={cx('transition-colors duration-300',
-      hero ? 'rounded-lg bg-white/10 p-4 ring-1 ring-white/15 backdrop-blur-sm' : cx('panel p-4 sm:p-5', on && '!border-green/40 !bg-green-soft'))}>
+      hero ? 'rounded-lg bg-white/10 p-4 ring-1 ring-white/15 backdrop-blur-sm' : cx('panel p-4 sm:p-5', on && '!border-clay/50 !bg-clay-soft'))}>
       <div className="flex items-center justify-between gap-4">
         <div className="min-w-0">
           <p className={cx('font-display flex items-center gap-2.5 text-lg font-semibold', hero && 'text-white')}>
             <span aria-hidden className="relative flex size-3">
-              {on && <span className={cx('absolute inline-flex size-full rounded-full opacity-60 motion-safe:animate-ping', hero ? 'bg-clay' : 'bg-green')} />}
-              <span className={cx('relative inline-flex size-3 rounded-full transition-colors duration-300', on ? (hero ? 'bg-clay' : 'bg-green') : (hero ? 'bg-white/50' : 'bg-ink-soft'))} />
+              <span className={cx('relative inline-flex size-3 rounded-full transition-colors duration-300', on ? (hero ? 'bg-clay' : 'bg-clay') : (hero ? 'bg-white/50' : 'bg-ink-soft'))} />
             </span>
             {on ? t("You're on duty") : t("You're off duty")}
           </p>
@@ -201,7 +201,7 @@ function DutySwitch({ hero }) {
         </div>
         <button type="button" role="switch" aria-checked={on} aria-label={t('On duty')} onClick={toggle} disabled={!!pending || blocked}
           className={cx('relative h-12 w-[5.25rem] shrink-0 cursor-pointer rounded-full border-2 transition-colors duration-300 disabled:cursor-not-allowed disabled:opacity-60',
-            hero ? (on ? 'border-clay bg-clay' : 'border-white/40 bg-white/10') : (on ? 'border-green bg-green' : 'border-ink-soft bg-[var(--color-surface)]'))}>
+            hero ? (on ? 'border-clay bg-clay' : 'border-white/40 bg-white/10') : (on ? 'border-clay bg-clay' : 'border-ink-soft bg-[var(--color-surface)]'))}>
           <span aria-hidden className={cx('absolute top-1 left-1 size-9 rounded-full shadow transition-transform duration-300 ease-[var(--ease)]',
             on ? 'translate-x-8' : '', hero ? (on ? 'bg-white' : 'bg-white/70') : (on ? 'bg-[var(--color-surface)]' : 'bg-ink-soft'))} />
         </button>
@@ -236,7 +236,7 @@ export function TaskCard({ task, action, progress }) {
           )}
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          {progress && <span className="text-green-deep inline-flex items-center gap-1.5 text-[0.78rem] font-semibold"><span className="live-dot" aria-hidden />{t('In progress')}</span>}
+          {progress && <span className="text-green-deep inline-flex items-center gap-1.5 text-[0.78rem] font-semibold">{t('In progress')}</span>}
           <Urgency hoursLeft={task.hoursLeft} nearExpiry={task.nearExpiry} />
           {task.fromYourOrganisation && <Tag tone="good">{t('Your NGO')}</Tag>}
           {task.fitsYourVehicle === false && <Tag tone="bad">{t('Too big for your vehicle')}</Tag>}
@@ -405,7 +405,7 @@ function ActiveTrip({ trip, onDone }) {
           <span className="icon-chip" data-tone="clay"><RouteIcon size={19} strokeWidth={2} aria-hidden /></span>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-green-deep inline-flex items-center gap-1.5 text-[0.78rem] font-semibold"><span className="live-dot" aria-hidden />{t('Your trip')}</span>
+              <span className="text-green-deep inline-flex items-center gap-1.5 text-[0.78rem] font-semibold">{t('Your trip')}</span>
               {trip.fullMeal && <Tag tone="info" icon={false}>{t('Full meal')}</Tag>}
             </div>
             <p className="font-display mt-1 text-xl leading-tight font-bold">{t('{servings} to {ngo}', { servings: servings(trip.totalServings), ngo: trip.ngo.name })}</p>
@@ -497,9 +497,9 @@ function ContinueBar({ work }) {
   const label = task ? nextAction(task, t) : t('Continue your trip');
   return (
     <>
-      <div className="h-20 md:hidden" aria-hidden />
-      <div className="pop-in border-line fixed inset-x-0 bottom-[calc(4.25rem+env(safe-area-inset-bottom,0px))] z-30 border-t bg-[var(--color-surface)]/95 px-4 py-2.5 shadow-[var(--shadow-lift)] backdrop-blur md:hidden">
-        <Link to={to} className="btn btn-primary btn-lg w-full"><span className="live-dot" aria-hidden />{label}<ChevronRight size={18} aria-hidden /></Link>
+      <div className="h-20 lg:hidden" aria-hidden />
+      <div className="pop-in border-line fixed inset-x-0 bottom-[calc(4.25rem+env(safe-area-inset-bottom,0px))] z-30 border-t bg-[var(--color-surface)]/95 px-4 py-2.5 shadow-[var(--shadow-lift)] backdrop-blur lg:hidden">
+        <Link to={to} className="btn btn-primary btn-lg w-full">{label}<ChevronRight size={18} aria-hidden /></Link>
       </div>
     </>
   );
@@ -533,33 +533,47 @@ export function RiderHome() {
   const vp = user.volunteerProfile;
   useLiveLocation(vp.onDuty);
 
-  const vehicle = t(VEHICLE_LABEL[vp.vehicleType] ?? 'Food Rider');
   const current = work.data?.singles[0];
   const busy = work.data?.count > 0;
   const r = record.data;
+  const tasksFor = available.data?.length;
   return (
     <>
-      <Welcome hello={`${t(greeting())}, ${user.name.split(' ')[0]}`} title={busy ? t('Food is on the move') : t('Ready to rescue some food?')}
-        description={vp.maxServings ? t('{vehicle} · carries up to {n} servings', { vehicle, n: vp.maxServings }) : vehicle}
-        actions={busy
-          ? <Link className="btn btn-primary btn-lg" to={current ? `/rider/tasks/${current.id}` : '/rider/tasks'}>{current ? nextAction(current, t) : t('Continue your trip')}<ChevronRight size={18} aria-hidden /></Link>
-          : user.verified && <Link className="btn btn-quiet btn-lg" to="/rider/available"><PackageSearch size={18} aria-hidden />{t('Find tasks')}</Link>}>
-        <div className={cx('grid gap-3', user.verified && 'lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] lg:items-stretch')}>
-          {user.verified && <DutySwitch hero />}
-          <HeroNumbers items={[
-            { label: t('Deliveries'), value: r ? num(r.deliveries) : '-' },
-            { label: t('Servings'), value: r ? num(r.servingsDelivered) : '-' },
-            { label: t('Earned (Rs)'), value: earnings.data ? num(earnings.data.totalRs) : '-' },
-          ]} />
+      <div className="@container mb-6">
+        <div className={cx('grid gap-5', user.verified && '@5xl:grid-cols-[minmax(0,1fr)_21rem]')}>
+          <CommandBanner
+            className="!mb-0"
+            hello={`${t(greeting())}, ${user.name.split(' ')[0]}`}
+            kicker={t('Rider home')}
+            statement={busy ? t('Food is on the move.') : tasksFor > 0 ? `${tasksFor} ${tasksFor === 1 ? t('task is') : t('tasks are')} ${t('waiting for you.')}` : t('Ready to rescue some food?')}
+            action={busy
+              ? <Link className="btn btn-accent" to={current ? `/rider/tasks/${current.id}` : '/rider/tasks'}>{current ? nextAction(current, t) : t('Continue your trip')}<ChevronRight size={16} aria-hidden /></Link>
+              : user.verified && <Link className="btn btn-accent" to="/rider/available"><PackageSearch size={16} aria-hidden />{t('Find tasks')}</Link>}
+            figures={[
+              { label: t('Deliveries'), value: r ? r.deliveries : undefined },
+              { label: t('Servings'), value: r ? r.servingsDelivered : undefined },
+              { label: t('Earned (Rs)'), value: earnings.data ? earnings.data.totalRs : undefined },
+              { label: t('Tasks for you'), value: user.verified ? tasksFor : undefined },
+            ]}
+            label={t('Right now')}
+            side={false} />
+          {user.verified && (
+            <div className="grid grid-rows-[1fr_auto] gap-3">
+              <div className="[&>div]:flex [&>div]:h-full [&>div]:flex-col [&>div]:justify-center"><DutySwitch /></div>
+              <ul className="panel grid grid-cols-2 divide-x divide-[var(--color-line)] overflow-hidden text-center" aria-label={t('Your vehicle')}>
+                <li className="px-3 py-3.5"><p className="font-display text-[1.05rem] leading-tight font-semibold">{t(VEHICLE_LABEL[vp.vehicleType] ?? 'Food Rider')}</p><p className="text-ink-soft mt-1 text-[0.76rem]">{t('Your vehicle')}</p></li>
+                <li className="px-3 py-3.5"><p className="font-display text-[1.05rem] leading-tight font-semibold tabular-nums">{vp.maxServings ? num(vp.maxServings) : t('No limit')}</p><p className="text-ink-soft mt-1 text-[0.76rem]">{t('servings it carries')}</p></li>
+              </ul>
+            </div>
+          )}
         </div>
-      </Welcome>
+      </div>
+      <VerificationNotice />
 
-
-      <Figures className="mb-6" items={[
-        user.verified && { label: t('Tasks for you'), value: available.data ? num(available.data.length) : '-', note: urgent ? t('{n} urgent: collect soon', { n: urgent }) : t('from the NGOs that approved you'), icon: PackageSearch, tone: urgent ? 'warn' : undefined },
-        { label: t('On time'), value: r ? (r.onTimeRate === null ? '-' : `${r.onTimeRate}%`) : '-', note: t('of your deliveries'), icon: Clock3, chip: 'blue' },
-        { label: t('Rating'), value: r?.ratings.average ?? '-', note: r ? t('{n} ratings', { n: r.ratings.count }) : '', icon: Star, chip: 'violet' },
-        { label: t('To be paid'), value: earnings.data ? `Rs ${num(earnings.data.unpaidRs)}` : '-', note: t('owed by your NGOs'), icon: Wallet, chip: 'clay' },
+      <Glance title={t('Your record')} items={[
+        { label: t('On time'), value: r ? (r.onTimeRate === null ? '-' : `${r.onTimeRate}%`) : '-', note: t('of your deliveries') },
+        { label: t('Rating'), value: r?.ratings.average ?? '-', note: r ? t('{n} ratings', { n: r.ratings.count }) : '' },
+        { label: t('To be paid'), value: earnings.data ? `Rs ${num(earnings.data.unpaidRs)}` : '-', note: t('owed by your NGOs') },
       ]} />
 
       <Columns aside={(
@@ -880,64 +894,90 @@ export function BadgeShelf({ badges }) {
 export function RiderRecord() {
   const t = useT();
   useTitle(t('My record'));
+  const { user } = useAuth();
   const query = useApi(() => riderApi.myRecord(), []);
   const reliability = useApi(() => reliabilityApi.mine(), []);
   const earnings = useApi(() => riderApi.earnings(), []);
+  const rel = reliability.data;
   return (
-    <>
-      <Title icon={Award} description={t('Every delivery you make builds your record. NGOs see it when you apply.')}>{t('My record')}</Title>
-      <Async query={query}>
-        {(r) => (
-          <div className="stagger grid items-start gap-4 lg:grid-cols-2">
-            <Figures className="lg:col-span-2" items={[
-              { label: t('Deliveries'), value: num(r.deliveries), icon: Bike },
-              { label: t('Servings delivered'), value: num(r.servingsDelivered), icon: PackageSearch },
-              { label: t('On time'), value: r.onTimeRate === null ? '-' : `${r.onTimeRate}%`, icon: Clock3 },
-            ]} />
-            <Panel>
-              <div className="flex items-center gap-3.5">
-                <Avatar name={r.name} size="lg" />
-                <div className="min-w-0 flex-1"><h2 className="truncate text-lg">{r.name}</h2><p className="text-ink-soft text-sm">{t('Food Rider')}</p></div>
-                <Status value={r.warning} />
-              </div>
-              <Facts className="border-line mt-4 !grid-cols-2 border-t pt-4" items={[
-                [t('Late or failed'), r.lateDeliveries], [t('Lost on the way'), r.lostInTransit], [t('Quality rejections'), r.qualityRejections], [t('No-shows'), r.noShows],
-                [t('Vehicle'), r.vehicleType && t(VEHICLE_LABEL[r.vehicleType])], [t('Carries'), r.maxServings && t('{n} servings', { n: r.maxServings })],
+    <Async query={query}>
+      {(r) => (
+        <>
+          <div className="@container mb-6">
+            <div className="grid gap-5 @5xl:grid-cols-[minmax(0,1fr)_21rem]">
+              <CommandBanner
+                className="!mb-0"
+                hello={user.name.split(' ')[0]}
+                kicker={t('My record')}
+                statement={r.deliveries > 0 ? t('{n} deliveries and counting.', { n: num(r.deliveries) }) : t('Your record starts with your first delivery.')}
+                action={<Link className="btn btn-accent" to="/rider/earnings"><Wallet size={16} aria-hidden />{t('See earnings')}</Link>}
+                figures={[
+                  { label: t('Deliveries'), value: r.deliveries },
+                  { label: t('Servings delivered'), value: r.servingsDelivered },
+                  { label: t('On time (%)'), value: r.onTimeRate === null ? '-' : r.onTimeRate },
+                  { label: t('Badges'), value: r.badges?.length ?? 0 },
+                ]}
+                label={t('Every delivery builds your record')}
+                side={false} />
+              <Board title={t('Rating')} icon={Star} tone="violet" className="h-full [&>div]:flex [&>div]:h-full [&>div]:flex-col [&>div]:justify-center">
+                {r.ratings.average === null
+                  ? <p className="text-ink-soft text-[0.92rem]">{t('Your average appears after {n} ratings. You have {count}.', { n: r.ratings.shownFrom, count: r.ratings.count })}</p>
+                  : <p className="flex items-center gap-4"><span className="font-display text-5xl leading-none font-bold">{r.ratings.average}</span><span><Stars value={r.ratings.average} /><span className="text-ink-soft block text-sm">{t('{n} ratings', { n: r.ratings.count })}</span></span></p>}
+                {rel && (
+                  <div className="border-line mt-4 border-t pt-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <p className="font-display text-2xl leading-none font-semibold tabular-nums">{rel.score ?? t('New')}{rel.score !== null && <span className="text-ink-soft text-sm font-medium"> / 100</span>}</p>
+                      <Status value={rel.level} />
+                    </div>
+                    {rel.score !== null && <div className="bg-sand-deep/60 mt-2.5 h-2 overflow-hidden rounded-full"><span className="bg-green block h-full rounded-full" style={{ width: `${Math.max(2, rel.score)}%` }} /></div>}
+                    <p className="text-ink-soft mt-2 text-[0.82rem]">{rel.explanation}</p>
+                  </div>
+                )}
+              </Board>
+            </div>
+          </div>
+
+          <Glance title={t('Things that count against you')} items={[
+            { label: t('Late or failed'), value: r.lateDeliveries },
+            { label: t('Lost on the way'), value: r.lostInTransit },
+            { label: t('Quality rejections'), value: r.qualityRejections },
+            { label: t('No-shows'), value: r.noShows },
+            { label: t('To be paid (Rs)'), value: earnings.data ? num(earnings.data.unpaidRs) : '-' },
+          ]} />
+
+          <Columns aside={(
+            <>
+              <Panel>
+                <div className="flex items-center gap-3.5">
+                  <Avatar name={r.name} size="lg" />
+                  <div className="min-w-0 flex-1"><h2 className="truncate text-lg">{r.name}</h2><p className="text-ink-soft text-sm">{t('Food Rider')}</p></div>
+                </div>
+                <Facts className="border-line mt-4 border-t pt-4" items={[
+                  [t('Standing'), <Status key="w" value={r.warning} />], [t('Vehicle'), r.vehicleType && t(VEHICLE_LABEL[r.vehicleType])], [t('Carries'), r.maxServings && t('{n} servings', { n: r.maxServings })],
+                ]} />
+              </Panel>
+              <Shortcuts title={t('Quick links')} items={[
+                { to: '/rider/earnings', icon: Wallet, tone: 'clay', label: earnings.data ? t('Earned Rs {total}', { total: num(earnings.data.totalRs) }) : t('See earnings'), hint: earnings.data ? t('Rs {owed} still to be paid · {n} rides', { owed: num(earnings.data.unpaidRs), n: earnings.data.rides.length }) : undefined },
+                { to: '/rider/reports', icon: TriangleAlert, tone: 'blue', label: t('Reports you have sent') },
               ]} />
-            </Panel>
-            <Board title={t('Rating')} icon={Star} tone="violet">
-              {r.ratings.average === null
-                ? <p>{t('Your average appears after {n} ratings. You have {count}.', { n: r.ratings.shownFrom, count: r.ratings.count })}</p>
-                : <p className="flex items-center gap-4"><span className="font-display text-5xl leading-none font-bold">{r.ratings.average}</span><span><Stars value={r.ratings.average} /><span className="text-ink-soft block text-sm">{t('{n} ratings', { n: r.ratings.count })}</span></span></p>}
-            </Board>
+            </>
+          )}>
             <Board title={t('Badges')} icon={BadgeCheck}>
               <BadgeShelf badges={r.badges} />
             </Board>
-            <Reliability data={reliability.data} />
-            {earnings.data && (
-              <Link to="/rider/earnings" className="panel panel-pad group flex items-center gap-4 lg:col-span-2">
-                <span className="icon-chip !size-12" data-tone="clay"><Wallet size={22} strokeWidth={1.9} aria-hidden /></span>
-                <span className="min-w-0 flex-1">
-                  <span className="font-display block text-lg font-semibold">{t('Earned Rs {total}', { total: num(earnings.data.totalRs) })}</span>
-                  <span className="text-ink-soft block text-sm">{t('Rs {owed} still to be paid · {n} rides', { owed: num(earnings.data.unpaidRs), n: earnings.data.rides.length })}</span>
-                </span>
-                <span className="link inline-flex shrink-0 items-center gap-1 text-sm">{t('See earnings')}<ChevronRight size={15} className="transition-transform duration-200 group-hover:translate-x-0.5" aria-hidden /></span>
-              </Link>
-            )}
             <Board title={t('Cancellations')} icon={TriangleAlert} tone="clay">
               <p className="flex flex-wrap items-center gap-2">{t('{n} late in the last {days} days', { n: r.cancellations.lateInWindow, days: r.cancellations.windowDays })} <Status value={r.cancellations.level} /></p>
               <p className="text-ink-soft mt-1 text-sm">{r.cancellations.rule}</p>
               {r.shortfalls?.length > 0 && <p className="mt-2 text-sm">{t('Deliveries where less food arrived than was picked up: {n}. Your NGO and the admin can see the reasons.', { n: r.shortfalls.length })}</p>}
             </Board>
             <Board title={t('Your NGOs')} icon={Building2} tone="blue" pad={false} action={<Link to="/rider/organisations" className="link inline-flex min-h-12 items-center text-sm">{t('Manage')}</Link>}>
-              {r.organisations.length === 0 ? <p className="text-ink-soft p-5">{t('Not approved by any NGO yet.')}</p> : (
+              {r.organisations.length === 0 ? <p className="text-ink-soft px-5 py-4 text-sm">{t('Not approved by any NGO yet.')}</p> : (
                 <ul className="divide-line divide-y">{r.organisations.map((o) => <li key={o.id} className="flex items-center gap-3 px-5 py-3"><Avatar name={o.name} size="sm" square /><span className="min-w-0 flex-1 truncate">{o.name}</span><Status value={o.status} /></li>)}</ul>
               )}
             </Board>
-            <Link to="/rider/reports" className="link inline-flex min-h-12 items-center justify-self-start lg:col-span-2">{t('Reports you have sent')}</Link>
-          </div>
-        )}
-      </Async>
-    </>
+          </Columns>
+        </>
+      )}
+    </Async>
   );
 }

@@ -29,12 +29,12 @@ function SlideText({ show, title, body, action, to }) {
   const t = useT();
   return (
     <div className={cx('auth-slide-text', show && 'is-shown')} inert={!show} aria-hidden={!show || undefined}>
-      <span className="grid size-24 place-items-center rounded-[1.75rem] bg-white/10 ring-1 ring-white/15 backdrop-blur-sm" aria-hidden><Mark light height={42} /></span>
+      <span className="grid size-24 place-items-center rounded-[1.75rem] bg-white/10 ring-1 ring-white/15" aria-hidden><Mark light height={42} /></span>
       <p className="font-display mt-8 text-[2.4rem] leading-[1.12] font-extrabold tracking-[-0.035em]">{t(title)}</p>
       <p className="mt-4 max-w-[30ch] text-lg text-white/80">{t(body)}</p>
       <Link to={to} className="btn btn-lg mt-8 !border-white/70 !px-10 !text-white hover:!bg-white/15">{t(action)}</Link>
       <ul className="mt-12 flex gap-3" aria-hidden>
-        {ICONS.map((Icon, i) => <li key={i} className="grid size-12 place-items-center rounded-2xl bg-white/12 text-white ring-1 ring-white/20 backdrop-blur-sm transition-transform hover:-translate-y-1"><Icon size={21} /></li>)}
+        {ICONS.map((Icon, i) => <li key={i} className="grid size-12 place-items-center rounded-2xl bg-white/12 text-white ring-1 ring-white/20 "><Icon size={21} /></li>)}
       </ul>
       <p className="mt-5 inline-flex items-center gap-2 text-sm text-white/70"><ShieldCheck size={15} aria-hidden />{t('Every account is checked by our team')}</p>
     </div>
@@ -71,7 +71,7 @@ export default function AuthStage() {
 
   return (
     <div className="auth-page">
-      <header className="mx-auto flex w-full max-w-[74rem] items-center justify-between gap-4 px-4 py-5">
+      <header className="mx-auto flex w-full max-w-[74rem] items-center justify-between gap-4 px-4 py-3">
         <Brand />
         <div className="flex items-center gap-1">
           <PreferenceSwitches />
@@ -79,7 +79,7 @@ export default function AuthStage() {
         </div>
       </header>
 
-      <main className="page-enter mx-auto w-full max-w-[74rem] px-3 pb-10 sm:px-4">
+      <main className="page-enter mx-auto w-full max-w-[74rem] px-3 pb-4 sm:px-4">
         <div className={cx('auth-switch', joining && 'is-joining')} role="group" aria-label={t('Log in or join')}>
           <button type="button" aria-pressed={!joining} onClick={() => go('/login')}>{t('Log in')}</button>
           <button type="button" aria-pressed={joining} onClick={() => go('/register')}>{t('Join us')}</button>

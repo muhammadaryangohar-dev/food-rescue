@@ -9,7 +9,7 @@ import { useAction } from '../../context/ToastContext.jsx';
 import { useApi, useTitle } from '../../hooks/useApi.js';
 import { NGO_TYPE_LABEL, ORG_TYPE_LABEL, REPORT_TYPE_LABEL, VEHICLE_LABEL } from '../../lib/constants.js';
 import { date, dateOnly, dateTime } from '../../lib/format.js';
-import { Async, Button, ButtonLink, Checkbox, ConfirmDialog, DataTable, EmptyState, Facts, Field, FormError, Input, Modal, Notice, PageHeader, Pagination, SearchInput, Select, Status, Tabs, Tag, Textarea, Urgency, cx, usePages } from '../../components/ui/index.jsx';
+import { Async, Button, ButtonLink, Checkbox, ConfirmDialog, DataTable, EmptyState, Facts, Field, FormError, Input, Modal, Notice, PageHeader, SearchInput, Select, Status, Tabs, Tag, Textarea, Urgency, cx } from '../../components/ui/index.jsx';
 import { Avatar } from '../../components/ui/dashboard.jsx';
 import JourneyTrail from '../../components/domain/JourneyTrail.jsx';
 import { OfferActions } from '../../components/domain/Offers.jsx';
@@ -76,7 +76,7 @@ const MISSING_LABEL = { CNIC: 'CNIC number', DRIVING_LICENCE_NUMBER: 'Driving li
 const missingText = (missing, t = (text) => text) => missing.map((m) => (MISSING_LABEL[m] ?? DOCUMENT_LABEL[m] ? t(MISSING_LABEL[m] ?? DOCUMENT_LABEL[m]) : m.replaceAll('_', ' ').toLowerCase())).join(', ');
 
 /** Rider details for the admin approval: one admin decision; NGO approvals are listed per NGO. */
-function RiderDetails({ id, onClose }) {
+function RiderDetails({ id, onClose, actions }) {
   const t = useT();
   const query = useApi(() => adminApi.volunteer(id), [id]);
   return (
@@ -104,6 +104,7 @@ function RiderDetails({ id, onClose }) {
               <ReviewHeading icon={FileText}>{t('Documents')}</ReviewHeading>
               <DocumentList documents={v.documents} empty={t('No documents uploaded.')} />
             </div>
+            {actions && <div className="border-line flex flex-wrap justify-end gap-2 border-t pt-4">{actions}</div>}
           </div>
         )}
       </Async>
@@ -137,16 +138,13 @@ function OrgReview({ org, onDecide, onEditLicence, onBlock }) {
   const donor = org.type !== 'NGO';
   const problems = org.licence?.problems ?? [];
   return (
-    <article className="panel pop-in overflow-hidden">
-      <header className="border-line flex flex-wrap items-start gap-3.5 border-b px-5 py-4">
+    <article className="border-line overflow-hidden rounded-xl border">
+      <header className="border-line flex flex-wrap items-center gap-3.5 border-b px-5 py-4">
         <span className="icon-chip" data-tone={donor ? 'clay' : 'green'}>{donor ? <Store size={18} aria-hidden /> : <HandHeart size={18} aria-hidden />}</span>
-        <div className="min-w-0 flex-1">
-          <h3 className="text-[1.15rem] font-bold break-words">{org.name}</h3>
-          <div className="mt-1.5 flex flex-wrap gap-1.5"><Tag icon={false}>{t(ORG_TYPE_LABEL[org.type])}</Tag><Status value={org.verificationStatus} label={org.verificationStatus === 'REJECTED' ? t('Not approved') : undefined} />{org.blockedAt && <Tag tone="bad">{t('Blocked')}</Tag>}</div>
-        </div>
+        <div className="flex min-w-0 flex-1 flex-wrap gap-1.5"><Tag icon={false}>{t(ORG_TYPE_LABEL[org.type])}</Tag><Status value={org.verificationStatus} label={org.verificationStatus === 'REJECTED' ? t('Not approved') : undefined} />{org.blockedAt && <Tag tone="bad">{t('Blocked')}</Tag>}</div>
         <span className="text-ink-soft text-[0.8rem]">{t('Registered')} {date(org.createdAt)}</span>
       </header>
-      <div className={cx('grid gap-6 p-5', donor && 'lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]')}>
+      <div className="grid gap-6 p-5">
         <div className="min-w-0">
           <ReviewHeading icon={Building2}>{t('Details')}</ReviewHeading>
           <Facts columns={2} items={[
@@ -196,56 +194,8 @@ function OrgReview({ org, onDecide, onEditLicence, onBlock }) {
   );
 }
 
-/** A pending Food Rider as a review card: who they are, their papers, and what is still missing. */
-function RiderReview({ v, status, onDetails, onDecide }) {
-  const t = useT();
-  const missing = v.missing ?? [];
-  return (
-    <article className="panel pop-in flex h-full flex-col overflow-hidden">
-      <header className="border-line flex items-start gap-3 border-b px-5 py-4">
-        <Avatar name={v.user.name} />
-        <div className="min-w-0 flex-1">
-          <h3 className="text-[1.05rem] font-bold break-words">{v.user.name}</h3>
-          <p className="text-ink-soft text-[0.83rem] break-all">{v.user.email}{v.user.phone && ` · ${v.user.phone}`}</p>
-        </div>
-        {missing.length ? <Tag tone="warn">{t('{n} missing', { n: missing.length })}</Tag> : <Tag tone="good">{t('complete')}</Tag>}
-      </header>
-      <div className="grid flex-1 content-start gap-4 p-5">
-        <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-[0.9rem]">
-          <div className="min-w-0"><dt className="text-ink-soft text-[0.76rem] font-semibold">{t('Vehicle')}</dt><dd className="mt-0.5">{v.vehicleType ? `${t(VEHICLE_LABEL[v.vehicleType])} (${v.maxServings ?? '-'})` : '-'}</dd></div>
-          <div className="min-w-0"><dt className="text-ink-soft text-[0.76rem] font-semibold">{t('No-shows')}</dt><dd className="mt-0.5 tabular-nums">{v.noShowCount}</dd></div>
-          <div className="min-w-0"><dt className="text-ink-soft text-[0.76rem] font-semibold">{t('CNIC')}</dt><dd className="mt-0.5 font-mono text-sm break-all">{v.cnic ?? '-'}</dd></div>
-          <div className="min-w-0"><dt className="text-ink-soft text-[0.76rem] font-semibold">{t('Licence')}</dt><dd className="mt-0.5 break-all">{v.drivingLicenceNumber ?? <Tag tone="warn">{t('missing')}</Tag>}</dd></div>
-        </dl>
-        <div>
-          <ReviewHeading icon={ListChecks}>{t('Before approving')}</ReviewHeading>
-          <Checklist okText={t('Everything is uploaded. Check the pictures against the details, then approve.')}
-            items={missing.map((m) => ({ key: m, label: missingText([m], t) }))} />
-        </div>
-      </div>
-      <footer className="border-line bg-sand/50 flex flex-wrap items-center justify-between gap-2 border-t px-5 py-3.5">
-        <Button variant="quiet" size="sm" onClick={() => onDetails(v.id)}><FileText size={14} aria-hidden />{t('Details')}</Button>
-        <div className="flex flex-wrap gap-2">
-          {status !== 'REJECTED' && <Button variant="danger" size="sm" onClick={() => onDecide(v, 'REJECTED', true)}>{t('Block')}</Button>}
-          {status !== 'VERIFIED' && <Button size="sm" disabled={missing.length > 0} title={missing.length ? t('Missing: {items}', { items: missingText(missing, t) }) : undefined} onClick={() => onDecide(v, 'VERIFIED', true)}><Check size={15} aria-hidden />{t('Approve rider')}</Button>}
-        </div>
-      </footer>
-    </article>
-  );
-}
-
-/** Pending riders as cards, 12 to a page. */
-function RiderReviewList({ rows, status, onDetails, onDecide }) {
-  const { slice, ...paging } = usePages(rows, 12);
-  return (
-    <>
-      <div className="grid items-stretch gap-4 md:grid-cols-2 2xl:grid-cols-3">
-        {slice.map((v) => <RiderReview key={v.id} v={v} status={status} onDetails={onDetails} onDecide={onDecide} />)}
-      </div>
-      {paging.pages > 1 && <div className="panel mt-4 overflow-hidden"><Pagination {...paging} onChange={paging.setPage} /></div>}
-    </>
-  );
-}
+/** What a pending list row says about a rider's papers, at a glance. */
+const DocsTag = ({ v, t }) => (v.missing?.length ? <span title={missingText(v.missing, t)}><Tag tone="warn">{t('{n} missing', { n: v.missing.length })}</Tag></span> : <Tag tone="good">{t('complete')}</Tag>);
 
 export function Approvals() {
   const t = useT();
@@ -263,6 +213,7 @@ export function Approvals() {
   const [editing, setEditing] = useState(null);
   const [blocking, setBlocking] = useState(null);
   const [details, setDetails] = useState(null);
+  const [reviewId, setReviewId] = useState(null); // the pending organisation whose full details are open
   const [run, pending] = useAction();
 
   const ask = (target, next, rider) => { setReset(false); setReason({}); setReasonError(null); setDecision({ target, next, rider }); };
@@ -283,7 +234,32 @@ export function Approvals() {
           if (kind === 'organisations') {
             const rows = data.organisations.filter((o) => o.name.toLowerCase().includes(needle));
             if (!rows.length) return <EmptyState icon={BadgeCheck} title={t('No organisations in this list')} />;
-            if (status === 'PENDING') return <div key={kind} className="stagger grid gap-5">{rows.map((o) => <OrgReview key={o.id} org={o} onDecide={ask} onEditLicence={setEditing} onBlock={setBlocking} />)}</div>;
+            if (status === 'PENDING') {
+              const reviewed = rows.find((o) => o.id === reviewId);
+              return (
+                <>
+                  <DataTable key={kind} rows={rows} pageSize={15} onRowClick={(o) => setReviewId(o.id)} rowLabel={(o) => `${t('Review')}: ${o.name}`} columns={[
+                    { header: t('Organisation'), cell: (o) => (
+                      <div className="flex items-center gap-3">
+                        <span className="icon-chip max-md:hidden" data-tone={o.type === 'NGO' ? 'green' : 'clay'} aria-hidden>{o.type === 'NGO' ? <HandHeart size={18} /> : <Store size={18} />}</span>
+                        <div className="min-w-0"><span className="font-semibold">{o.name}</span><p className="text-sm text-ink-soft">{t(ORG_TYPE_LABEL[o.type])} · {o.area}</p></div>
+                      </div>) },
+                    { header: t('Registered'), cell: (o) => date(o.createdAt) },
+                    { header: t('Checks'), cell: (o) => (o.type === 'NGO'
+                      ? (NGO_TYPE_LABEL[o.ngoType] ? t(NGO_TYPE_LABEL[o.ngoType]) : '-')
+                      : o.licenceExpired ? <Tag tone="bad">{t('Licence expired')}</Tag>
+                      : (o.licence?.problems?.length ?? 0) > 0 ? <Tag tone="warn">{t('{n} to check', { n: o.licence.problems.length })}</Tag>
+                      : <Tag tone="good">{t('no problems found')}</Tag>) },
+                    { header: '', cell: (o) => <Button variant="quiet" size="sm" onClick={() => setReviewId(o.id)}><FileText size={14} aria-hidden />{t('Review')}</Button> },
+                  ]} />
+                  {reviewed && (
+                    <Modal open onClose={() => setReviewId(null)} title={reviewed.name} wide>
+                      <OrgReview org={reviewed} onDecide={ask} onEditLicence={setEditing} onBlock={setBlocking} />
+                    </Modal>
+                  )}
+                </>
+              );
+            }
             return (
               <DataTable key={status} rows={rows} pageSize={15} columns={[
                 { header: t('Organisation'), cell: (o) => (<><span className="font-semibold">{o.name}</span><p className="text-sm text-ink-soft">{t(ORG_TYPE_LABEL[o.type])} · {o.area}</p></>) },
@@ -295,7 +271,23 @@ export function Approvals() {
           const rows = data.volunteers.filter((v) => v.user.name.toLowerCase().includes(needle));
           if (status === 'PENDING') {
             if (!rows.length) return <EmptyState icon={UserCheck} title={t('No riders in this list')} />;
-            return <RiderReviewList key={needle} rows={rows} status={status} onDetails={setDetails} onDecide={ask} />;
+            const reviewed = rows.find((v) => v.id === reviewId);
+            return (
+              <>
+                <DataTable key={kind} rows={rows} pageSize={15} onRowClick={(v) => setReviewId(v.id)} rowLabel={(v) => `${t('Review')}: ${v.user.name}`} columns={[
+                  { header: t('Rider'), cell: (v) => (<div className="flex items-center gap-3"><span className="max-md:hidden"><Avatar name={v.user.name} size="sm" /></span><div className="min-w-0"><span className="font-semibold">{v.user.name}</span><p className="text-sm break-all text-ink-soft">{v.user.email}{v.user.phone && ` · ${v.user.phone}`}</p></div></div>) },
+                  { header: t('Vehicle'), cell: (v) => (v.vehicleType ? `${t(VEHICLE_LABEL[v.vehicleType])} (${v.maxServings ?? '-'})` : '-') },
+                  { header: t('Documents'), cell: (v) => <DocsTag v={v} t={t} /> },
+                  { header: '', cell: (v) => <Button variant="quiet" size="sm" onClick={() => setReviewId(v.id)}><FileText size={14} aria-hidden />{t('Review')}</Button> },
+                ]} />
+                {reviewed && (
+                  <RiderDetails id={reviewed.id} onClose={() => setReviewId(null)} actions={<>
+                    <Button variant="danger" size="sm" onClick={() => ask(reviewed, 'REJECTED', true)}>{t('Block')}</Button>
+                    <Button size="sm" disabled={reviewed.missing?.length > 0} title={reviewed.missing?.length ? t('Missing: {items}', { items: missingText(reviewed.missing, t) }) : undefined} onClick={() => ask(reviewed, 'VERIFIED', true)}><Check size={15} aria-hidden />{t('Approve rider')}</Button>
+                  </>} />
+                )}
+              </>
+            );
           }
           return (
             <DataTable key={status} rows={rows} empty={<EmptyState title={t('No riders in this list')} />} columns={[

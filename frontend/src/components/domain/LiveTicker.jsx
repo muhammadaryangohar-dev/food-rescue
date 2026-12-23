@@ -35,7 +35,7 @@ export default function LiveTicker({ className, title = 'Recent rescues', limit 
   return (
     <section className={cx('fade-in flex items-center gap-3', className)} aria-label={title}>
       <p className="text-ink-soft flex shrink-0 items-center gap-2 text-[0.8rem] font-semibold">
-        <span className="live-dot" aria-hidden />
+        
         <HeartHandshake size={16} className="text-green max-sm:hidden" aria-hidden />
         <span className="max-sm:sr-only">{title}</span>
       </p>

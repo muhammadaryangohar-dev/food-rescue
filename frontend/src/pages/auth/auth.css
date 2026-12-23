@@ -3,17 +3,12 @@
    gradient: it carries white text in both themes. */
 .auth-page { position: relative; isolation: isolate; overflow-x: clip; background: radial-gradient(60rem 30rem at 85% -10%, var(--color-green-soft), transparent 70%), var(--color-cream); }
 .auth-page { min-height: 100dvh; }
-/* two soft lights drift slowly behind the card (still when motion is reduced) */
-.auth-page::before, .auth-page::after { content: ""; position: absolute; z-index: -1; border-radius: 50%; filter: blur(70px); pointer-events: none; animation: auth-drift 20s ease-in-out infinite alternate; }
-.auth-page::before { width: 34rem; height: 34rem; left: -12rem; top: 8rem; background: radial-gradient(circle, color-mix(in srgb, var(--color-green) 26%, transparent), transparent 68%); }
-.auth-page::after { width: 28rem; height: 28rem; right: -8rem; bottom: -6rem; background: radial-gradient(circle, color-mix(in srgb, var(--color-clay) 24%, transparent), transparent 68%); animation-duration: 25s; animation-direction: alternate-reverse; }
-@keyframes auth-drift { from { transform: translate(0, 0) scale(1); } to { transform: translate(40px, -30px) scale(1.12); } }
 .auth-title { font-size: clamp(2rem, 3.4vw, 2.6rem); font-weight: 800; letter-spacing: -0.035em; outline: none; }
 
 /* role choice: a tile with a tinted icon, a short line and an arrow that moves on hover */
 .role-tile {
   position: relative; display: flex; width: 100%; height: 100%; cursor: pointer; flex-direction: column; align-items: flex-start; gap: 0.9rem; overflow: hidden;
-  border: 1.5px solid var(--color-line); border-radius: var(--radius-lg); background: var(--color-surface); padding: 1.15rem 1.15rem 1.25rem; text-align: start;
+  border: 1.5px solid var(--color-line); border-radius: var(--radius-lg); background: var(--color-surface); padding: 0.85rem 0.95rem 0.95rem; text-align: start;
   transition: border-color var(--dur) var(--ease), translate 0.25s var(--ease), box-shadow 0.25s var(--ease), background-color 0.25s var(--ease);
 }
 .role-tile::after { content: ""; position: absolute; right: -2.5rem; bottom: -2.5rem; width: 7rem; height: 7rem; border-radius: 50%; background: var(--color-green-soft); opacity: 0; transition: opacity 0.3s var(--ease), transform 0.45s var(--ease); transform: scale(0.6); }
@@ -88,10 +83,10 @@
 /* ---- wide screens: two halves and the sliding panel */
 @media (min-width: 960px) {
   .auth-switch { display: none; }
-  .auth-card { grid-template-columns: 1fr 1fr; min-height: 43rem; }
+  .auth-card { grid-template-columns: 1fr 1fr; min-height: clamp(34rem, calc(100dvh - 6.25rem), 43rem); }
   .auth-pane-login { grid-area: 1 / 1; }
   .auth-pane-join { grid-area: 1 / 2; }
-  .auth-pane-body { display: flex; height: 100%; flex-direction: column; justify-content: center; padding: 3rem; }
+  .auth-pane-body { display: flex; height: 100%; flex-direction: column; justify-content: center; padding: clamp(1.5rem, 4vh, 3rem) 3rem; }
   .auth-pane-login { transform: translateX(7rem); }
   .auth-pane-join { transform: translateX(-7rem); }
 
@@ -103,10 +98,6 @@
   }
   .auth-card.is-joining .auth-slider { transform: translateX(0); border-radius: 1.6rem 9rem 9rem 1.6rem; }
   .auth-slider-inner { position: sticky; top: 0; display: grid; height: min(100%, 41.5rem, calc(100dvh - 1rem)); overflow: hidden; border-radius: inherit; isolation: isolate; }
-  /* drifting light inside the green panel, like the portal banners */
-  .auth-slider-inner::before, .auth-slider-inner::after { content: ""; position: absolute; z-index: -1; border-radius: 50%; filter: blur(46px); opacity: 0.5; pointer-events: none; animation: auth-drift 17s ease-in-out infinite alternate; }
-  .auth-slider-inner::before { width: 20rem; height: 20rem; right: -7rem; top: -7rem; background: radial-gradient(circle, #e8803f 0%, transparent 65%); }
-  .auth-slider-inner::after { width: 24rem; height: 24rem; left: -9rem; bottom: -11rem; background: radial-gradient(circle, #6fdcaa 0%, transparent 65%); animation-duration: 22s; }
   .auth-watermark { position: absolute; right: -9rem; bottom: -4rem; opacity: 0.07; pointer-events: none; }
   .auth-slide-text {
     grid-area: 1 / 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 2rem; text-align: center;
@@ -120,8 +111,26 @@
 @media (prefers-reduced-motion: reduce) {
   .auth-pane, .auth-slider, .auth-slide-text, .auth-switch::before { transition: none !important; }
   .auth-enter { animation: none; }
-  .auth-page::before, .auth-page::after, .auth-slider-inner::before, .auth-slider-inner::after { animation: none !important; }
   .role-tile:hover, .role-tile:focus-visible, .role-tile:hover .role-arrow { translate: none; }
   .role-tile:hover .role-icon { transform: none; }
   .reg-step .reg-line > span { transition: none; }
 }
+
+/* ---- login form: clean fields, a segmented role switch, one strong button ---- */
+.login .auth-title { font-size: clamp(2.2rem, 3.6vw, 2.9rem); letter-spacing: -0.045em; line-height: 1.05; }
+.login-label { margin-bottom: 0.55rem; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--color-ink-soft); }
+.portal-seg { position: relative; display: grid; grid-template-columns: repeat(var(--n), 1fr); padding: 4px; border-radius: 1rem; background: var(--color-sand); box-shadow: inset 0 0 0 1px var(--color-line); }
+.portal-thumb { position: absolute; top: 4px; bottom: 4px; left: 4px; width: calc((100% - 8px) / var(--n)); border-radius: 0.75rem; background: var(--color-surface); box-shadow: 0 1px 2px rgb(16 28 24 / 0.12), 0 8px 16px -8px rgb(16 28 24 / 0.3), inset 0 0 0 1.5px var(--color-clay); transform: translateX(calc(var(--i) * 100%)); transition: transform 0.45s var(--ease); }
+.portal-seg button { position: relative; z-index: 1; display: grid; justify-items: center; gap: 0.3rem; padding: 0.65rem 0.15rem 0.55rem; min-width: 0; border: 0; background: none; cursor: pointer; font-size: 0.7rem; font-weight: 600; line-height: 1.1; color: var(--color-ink-soft); transition: color 0.25s; }
+.portal-seg button span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.portal-seg button:hover { color: var(--color-ink); }
+.portal-seg button[aria-pressed="true"] { color: var(--color-clay-ink); }
+.portal-seg button:focus-visible { outline: 2px solid var(--color-clay); outline-offset: -2px; border-radius: 0.75rem; }
+.login-form .input { min-height: 3.2rem; padding-inline: 1rem; border: 1.5px solid transparent; border-radius: 0.9rem; background: var(--color-sand); }
+.login-form .input:hover:not(:disabled) { border-color: var(--color-sand-deep); }
+.login-form .input:focus { background: var(--color-surface); border-color: var(--color-green); box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-green) 14%, transparent); outline: none; }
+.login-form label { font-size: 0.85rem; }
+.login-submit { width: 100%; min-height: 3.4rem; border-radius: 0.95rem !important; font-size: 1rem; }
+.login-or { display: flex; align-items: center; margin-block: 1.75rem 1.25rem; }
+.login-or span { height: 1px; flex: 1; background: var(--color-line); }
+@media (prefers-reduced-motion: reduce) { .portal-thumb { transition: none; } }

@@ -11,7 +11,7 @@ import { useAction } from '../../context/ToastContext.jsx';
 import { useApi, useTitle } from '../../hooks/useApi.js';
 import { VEHICLE_LABEL } from '../../lib/constants.js';
 import { date, hourLabel } from '../../lib/format.js';
-import { Async, Button, Checkbox, ConfirmDialog, EmptyState, Facts, Figures, Modal, Notice, PageHeader, Status, Tabs, Tag, cx } from '../../components/ui/index.jsx';
+import { Async, Button, Checkbox, ConfirmDialog, DataTable, EmptyState, Facts, Figures, Modal, Notice, PageHeader, Status, Tabs, Tag } from "../../components/ui/index.jsx";
 import { Avatar, Board, Columns, MiniStats } from '../../components/ui/dashboard.jsx';
 import { Stars } from '../../components/domain/RatingPanel.jsx';
 import { VerificationNotice } from '../../components/domain/Common.jsx';
@@ -90,60 +90,78 @@ function Papers({ member, record }) {
   );
 }
 
-function RiderCard({ member, onAction }) {
+/** The one-line summary a rider gets in the list: who, status and a few headline numbers. */
+function riderColumns(t, onOpen) {
+  return [
+    { header: t('Rider'), cell: (m) => {
+      const { rider } = m;
+      return (
+        <div className="flex items-center gap-3">
+          <span className="max-md:hidden"><Avatar name={rider.name} /></span>
+          <div className="min-w-0"><span className="font-semibold">{rider.name}</span><p className="text-ink-soft text-sm">{[rider.vehicleType && t(VEHICLE_LABEL[rider.vehicleType]), rider.serviceArea].filter(Boolean).join(' · ') || '-'}</p></div>
+        </div>
+      );
+    } },
+    { header: t('Status'), cell: (m) => (
+      <div className="flex flex-wrap gap-1.5">
+        <Status value={m.status} label={m.status === 'PENDING' ? t('Waiting for your decision') : m.status === 'REJECTED' ? t('Rejected') : undefined} />
+        {m.status === 'APPROVED' && <Tag tone={m.rider.onDuty ? 'good' : 'neutral'}>{m.rider.onDuty ? t('On duty') : t('Off duty')}</Tag>}
+        {m.rider.adminCheck !== 'VERIFIED' && <Tag tone="warn">{t('Admin check not passed')}</Tag>}
+      </div>) },
+    { header: t('Record'), cell: (m) => (m.record && m.status !== 'PENDING'
+      ? <span className="text-sm">{t('{n} deliveries', { n: m.record.deliveries })}{m.record.onTimeRate !== null && ` · ${m.record.onTimeRate}% ${t('on time')}`}</span>
+      : <span className="text-ink-soft text-sm">{t('Applied')} {date(m.appliedAt)}</span>) },
+    { header: '', cell: (m) => <Button variant={m.status === 'PENDING' ? 'primary' : 'quiet'} size="sm" onClick={() => onOpen(m.id)}>{m.status === 'PENDING' ? t('Review') : t('Details')}</Button> },
+  ];
+}
+
+/** Everything about one rider, in a popup: stats, papers, documents and the decision buttons. */
+function RiderDetail({ member, onAction, onClose }) {
   const t = useT();
   const { rider, record } = member;
   const accepted = ['APPROVED', 'SUSPENDED'].includes(member.status);
   const hours = rider.workingHours ? t('{from} to {to}', { from: hourLabel(rider.workingHours.from), to: hourLabel(rider.workingHours.to) }) : t('any time');
   return (
-    <article className={cx('panel fade-in overflow-hidden', member.status === 'PENDING' && 'border-clay/45')}>
-      <div className="p-4 sm:p-5">
-      <div className="flex flex-wrap items-start gap-4">
-        <Avatar name={rider.name} size="lg" />
-        <div className="min-w-0 flex-1 basis-52">
-          <h2 className="text-lg font-bold">{rider.name}</h2>
-          <p className="text-ink-soft text-sm">{[rider.vehicleType && t('{vehicle}, up to {n} servings', { vehicle: t(VEHICLE_LABEL[rider.vehicleType]), n: rider.maxServings ?? t('any') }), rider.serviceArea, hours].filter(Boolean).join(' · ')}</p>
-          <div className="mt-2 flex flex-wrap gap-2">
-            <Status value={member.status} label={member.status === 'PENDING' ? t('Waiting for your decision') : member.status === 'REJECTED' ? t('Rejected') : undefined} />
-            {member.status === 'APPROVED' && <Tag tone={rider.onDuty ? 'good' : 'neutral'}>{rider.onDuty ? t('On duty') : t('Off duty')}</Tag>}
-            {rider.adminCheck !== 'VERIFIED' && <Tag tone="warn">{t('Admin check not passed')}</Tag>}
-            {member.termsAcceptedAt && <Tag tone="info" icon={false}>{t('Your responsibility')}</Tag>}
-            {record && record.warning !== 'NONE' && <Status value={record.warning} />}
+    <Modal open onClose={onClose} title={rider.name} wide>
+      <div className="grid gap-4">
+        <div className="flex flex-wrap items-start gap-4">
+          <Avatar name={rider.name} size="lg" />
+          <div className="min-w-0 flex-1 basis-52">
+            <p className="text-ink-soft text-sm">{[rider.vehicleType && t('{vehicle}, up to {n} servings', { vehicle: t(VEHICLE_LABEL[rider.vehicleType]), n: rider.maxServings ?? t('any') }), rider.serviceArea, hours].filter(Boolean).join(' · ')}</p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <Status value={member.status} label={member.status === 'PENDING' ? t('Waiting for your decision') : member.status === 'REJECTED' ? t('Rejected') : undefined} />
+              {member.status === 'APPROVED' && <Tag tone={rider.onDuty ? 'good' : 'neutral'}>{rider.onDuty ? t('On duty') : t('Off duty')}</Tag>}
+              {rider.adminCheck !== 'VERIFIED' && <Tag tone="warn">{t('Admin check not passed')}</Tag>}
+              {member.termsAcceptedAt && <Tag tone="info" icon={false}>{t('Your responsibility')}</Tag>}
+              {record && record.warning !== 'NONE' && <Status value={record.warning} />}
+            </div>
           </div>
+          {rider.phone && <a className="btn btn-quiet btn-sm" href={`tel:${rider.phone}`}><Phone size={14} aria-hidden />{rider.phone}</a>}
         </div>
-        {rider.phone && <a className="btn btn-quiet btn-sm" href={`tel:${rider.phone}`}><Phone size={14} aria-hidden />{rider.phone}</a>}
+
+        {member.riderNote && <p className="bg-sand rounded-2xl px-4 py-2.5 text-sm">{t('Note from rider:')} {member.riderNote}</p>}
+        {member.decisionReason && <p className="text-ink-soft text-sm">{t('Reason recorded:')} {member.decisionReason}</p>}
+
+        {record && (
+          <MiniStats items={[
+            [t('Deliveries'), t('{n} ({servings} servings)', { n: record.deliveries, servings: record.servingsDelivered })],
+            [t('On time'), record.onTimeRate === null ? t('No history') : `${record.onTimeRate}%`],
+            [t('No-shows'), record.noShows],
+            [t('Rating'), record.ratings.average === null ? t('{count} of {needed} needed', { count: record.ratings.count, needed: record.ratings.shownFrom }) : <span className="inline-flex items-center gap-1.5">{record.ratings.average}<Stars value={record.ratings.average} /></span>],
+          ]} />
+        )}
+
+        <div className="border-line border-t pt-4"><Papers member={member} record={record} /></div>
+
+        <div className="border-line flex flex-wrap items-center justify-end gap-2 border-t pt-4">
+          {member.status === 'PENDING' && (<><Button variant="quiet" onClick={() => onAction('REJECT', member)}>{t('Reject')}</Button><Button disabled={rider.adminCheck !== 'VERIFIED'} onClick={() => onAction('APPROVE', member)}>{t('Check documents and approve')}</Button></>)}
+          {accepted && <Button variant="danger" onClick={() => onAction('REMOVE', member)}>{t('Remove')}</Button>}
+          {member.status === 'APPROVED' && <Button variant="quiet" onClick={() => onAction('SUSPEND', member)}>{t('Suspend')}</Button>}
+          {member.status === 'SUSPENDED' && <Button onClick={() => onAction('REINSTATE', member)}>{t('Reinstate')}</Button>}
+          {!['PENDING', 'APPROVED', 'SUSPENDED'].includes(member.status) && <span className="text-ink-soft text-sm">{t('No action needed')}</span>}
+        </div>
       </div>
-
-      {member.riderNote && <p className="bg-sand mt-4 rounded-2xl px-4 py-2.5 text-sm">{t('Note from rider:')} {member.riderNote}</p>}
-      {member.decisionReason && <p className="text-ink-soft mt-3 text-sm">{t('Reason recorded:')} {member.decisionReason}</p>}
-
-      {record && (
-        <MiniStats className="mt-4" items={[
-          [t('Deliveries'), t('{n} ({servings} servings)', { n: record.deliveries, servings: record.servingsDelivered })],
-          [t('On time'), record.onTimeRate === null ? t('No history') : `${record.onTimeRate}%`],
-          [t('No-shows'), record.noShows],
-          [t('Rating'), record.ratings.average === null ? t('{count} of {needed} needed', { count: record.ratings.count, needed: record.ratings.shownFrom }) : <span className="inline-flex items-center gap-1.5">{record.ratings.average}<Stars value={record.ratings.average} /></span>],
-        ]} />
-      )}
-
-      {member.status === 'PENDING' ? (
-        <div className="border-line mt-4 border-t pt-4"><Papers member={member} record={record} /></div>
-      ) : (
-        <details className="group mt-3">
-          <summary className="text-green cursor-pointer text-sm font-bold">{t('More details')}</summary>
-          <div className="mt-3"><Papers member={member} record={record} /></div>
-        </details>
-      )}
-      </div>
-
-      <div className="border-line bg-sand/35 flex flex-wrap items-center justify-end gap-2 border-t px-4 py-3 sm:px-5">
-        {member.status === 'PENDING' && (<><Button variant="quiet" size="sm" onClick={() => onAction('REJECT', member)}>{t('Reject')}</Button><Button size="sm" disabled={rider.adminCheck !== 'VERIFIED'} onClick={() => onAction('APPROVE', member)}>{t('Check documents and approve')}</Button></>)}
-        {accepted && <Button variant="danger" size="sm" onClick={() => onAction('REMOVE', member)}>{t('Remove')}</Button>}
-        {member.status === 'APPROVED' && <Button variant="quiet" size="sm" onClick={() => onAction('SUSPEND', member)}>{t('Suspend')}</Button>}
-        {member.status === 'SUSPENDED' && <Button size="sm" onClick={() => onAction('REINSTATE', member)}>{t('Reinstate')}</Button>}
-        {!['PENDING', 'APPROVED', 'SUSPENDED'].includes(member.status) && <span className="text-ink-soft text-sm">{t('No action needed')}</span>}
-      </div>
-    </article>
+    </Modal>
   );
 }
 
@@ -176,12 +194,13 @@ export default function OrganisationRiders() {
   const query = useApi(() => riderApi.organisationRiders(), [], { poll: 45_000 });
   const [tab, setTab] = useState(null);
   const [dialog, setDialog] = useState(null);
+  const [openId, setOpenId] = useState(null); // the rider whose full details are open
   const [reason, setReason] = useState({});
   const [reasonError, setReasonError] = useState(null);
   const [run, pending] = useAction();
 
   const onAction = (action, member) => {
-    if (action === 'REINSTATE') run(() => riderApi.decide(member.id, { action }), { success: t('Rider reinstated.'), onDone: query.reload });
+    if (action === 'REINSTATE') run(() => riderApi.decide(member.id, { action }), { success: t('Rider reinstated.'), onDone: () => { setOpenId(null); query.reload(); } });
     else { setReason({}); setReasonError(null); setDialog({ action, member }); }
   };
   const info = dialog && ACTION[dialog.action];
@@ -206,7 +225,12 @@ export default function OrganisationRiders() {
                 { label: t('Suspended'), value: count('suspended'), note: t('cannot take your tasks'), icon: UserRoundX, chip: 'violet' },
               ]} />
               <div className="mb-4"><Tabs value={current} onChange={setTab} options={[['applications', t('Applications'), count('applications')], ['active', t('Approved'), count('active')], ['suspended', t('Suspended'), count('suspended')], ['past', t('Past'), count('past')]]} /></div>
-              {rows.length ? <div className="stagger grid gap-4">{rows.map((m) => <RiderCard key={m.id} member={m} onAction={onAction} />)}</div>
+              {rows.length ? (
+                <>
+                  <DataTable key={current} rows={rows} pageSize={12} onRowClick={(m) => setOpenId(m.id)} rowLabel={(m) => `${t('Details')}: ${m.rider.name}`} columns={riderColumns(t, setOpenId)} />
+                  {members.find((m) => m.id === openId) && <RiderDetail member={members.find((m) => m.id === openId)} onAction={onAction} onClose={() => setOpenId(null)} />}
+                </>
+              )
                 : <EmptyState icon={Bike} title={t('No riders in this list')} tips={[t('Riders are approved by the administrator first, then apply to up to 3 NGOs'), t('You meet the rider, check the CNIC and face photo, then approve'), t('One approval is enough for them to deliver your food')]}>{t('Riders choose your organisation from their app and apply.')}</EmptyState>}
             </>
           );
@@ -214,14 +238,14 @@ export default function OrganisationRiders() {
       </Async>
       </div>
       </Columns>
-      {dialog?.action === 'APPROVE' && <Approve member={dialog.member} onClose={() => setDialog(null)} onDone={query.reload} />}
+      {dialog?.action === 'APPROVE' && <Approve member={dialog.member} onClose={() => setDialog(null)} onDone={() => { setOpenId(null); return query.reload(); }} />}
       <ConfirmDialog open={!!info} onClose={() => setDialog(null)} title={info ? t(info.title) : undefined} confirmLabel={info ? t(info.label) : undefined} danger pending={!!pending}
         onConfirm={() => {
           const why = reasonProblem(reason);
           setReasonError(why);
           if (why) return false;
           const r = reasonBody(reason);
-          return run(() => riderApi.decide(dialog.member.id, { action: dialog.action, ...(r.reasonCode ? { reasonCode: r.reasonCode } : {}), ...(r.note ? { reason: r.note } : {}) }), { success: t(info.done), onDone: query.reload });
+          return run(() => riderApi.decide(dialog.member.id, { action: dialog.action, ...(r.reasonCode ? { reasonCode: r.reasonCode } : {}), ...(r.note ? { reason: r.note } : {}) }), { success: t(info.done), onDone: () => { setOpenId(null); query.reload(); } });
         }}>
         <p className="mb-3">{info ? t(info.note) : undefined}</p>
         <ReasonPicker list="riderRejection" value={reason} onChange={(r) => { setReason(r); setReasonError(null); }} label={t('Reason (the rider will see this)')} error={reasonError} />

@@ -3,7 +3,7 @@
 // only if they turned on "Show us on the Partners page" in their Profile. The wording stays
 // positive on purpose (meals given, NGOs helped): a partner should feel proud, never exposed.
 import { Link, useSearchParams } from 'react-router-dom';
-import { ArrowRight, Award, CalendarDays, Crown, HandHeart, MapPin, Medal, Sparkles, Star, Truck, UtensilsCrossed } from 'lucide-react';
+import { ArrowRight, Award, CalendarDays, Crown, HandHeart, MapPin, Medal, Star, Truck, UtensilsCrossed } from 'lucide-react';
 import { useApi, useTitle } from '../../hooks/useApi.js';
 import { get } from '../../api/client.js';
 import { usePreferences } from '../../context/PreferencesContext.jsx';
@@ -93,8 +93,7 @@ function Hero({ totals, failed }) {
       <span className="glow glow-green -bottom-48 -left-24 size-[30rem]" aria-hidden />
       <span className="dot-grid" aria-hidden />
       <div className="page-enter mx-auto max-w-[82rem] px-4 pt-12 pb-10 sm:px-8 lg:pt-20">
-        <p className="eyebrow"><Sparkles size={16} aria-hidden />{t('Food Rescue Partners')}</p>
-        <h1 id="partners-title" className="mt-6 max-w-[18ch] text-[clamp(2.5rem,5.6vw,4.6rem)] leading-[1.05] font-extrabold !tracking-[-0.04em]">{t('Eat where good food is shared.')}</h1>
+        <h1 id="partners-title" className="max-w-[18ch] text-[clamp(2.5rem,5.6vw,4.6rem)] leading-[1.05] font-extrabold !tracking-[-0.04em]">{t('Eat where good food is shared.')}</h1>
         <p className="text-ink-soft mt-6 max-w-[56ch] text-lg sm:text-xl">{t('These restaurants and marquees give their extra meals to NGOs in Islamabad and Rawalpindi. Every meal counted here reached people in need, confirmed with a delivery code.')}</p>
         <dl className="stagger mt-10 grid max-w-5xl gap-4 sm:grid-cols-3">
           {figures.map(([label, value, Icon, tone]) => (

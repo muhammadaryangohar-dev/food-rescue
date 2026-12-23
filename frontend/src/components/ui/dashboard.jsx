@@ -19,7 +19,7 @@ export function Board({ title, description, action, pad = true, className, child
         </div>
         {action && <div className="flex flex-wrap items-center gap-2">{action}</div>}
       </header>
-      <div className={cx('min-w-0', pad && 'p-5')}>{children}</div>
+      <div className={cx('min-w-0 flex-1', pad && 'p-5')}>{children}</div>
     </section>
   );
 }
@@ -35,6 +35,20 @@ export function BoardEmpty({ icon: Icon, title, children }) {
       {Icon && <Icon size={20} strokeWidth={1.6} className="text-green mb-2.5" aria-hidden />}
       <p className="text-[0.93rem] font-semibold">{title}</p>
       {children && <p className="text-ink-soft mt-1 max-w-[42ch] text-[0.85rem]">{children}</p>}
+    </div>
+  );
+}
+
+/** A one-line "nothing here" row for inside a board: no tall empty box. */
+export function QuietRow({ icon: Icon, title, children, action }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-3 px-5 py-4">
+      {Icon && <span className="icon-chip" data-tone="green" aria-hidden><Icon size={18} /></span>}
+      <div className="min-w-0 flex-1 basis-56">
+        <p className="font-semibold">{title}</p>
+        {children && <p className="text-ink-soft text-[0.85rem]">{children}</p>}
+      </div>
+      {action}
     </div>
   );
 }
@@ -55,7 +69,7 @@ export function Welcome({ hello, title, description, actions, children }) {
       <span className="hero-dots" aria-hidden />
       <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-5">
         <div className="min-w-0">
-          {hello && <p className="mb-2 inline-flex items-center gap-2 rounded-full bg-white/12 px-3 py-1 text-[0.8rem] font-semibold text-white/90"><span className="live-dot" aria-hidden />{hello}</p>}
+          {hello && <p className="mb-2 inline-flex items-center gap-2 rounded-full bg-white/12 px-3 py-1 text-[0.8rem] font-semibold text-white/90">{hello}</p>}
           <h1 className="text-[1.7rem] text-white sm:text-[2.1rem]">{title}</h1>
           {description && <p className="mt-2 max-w-[62ch] text-[0.95rem] text-white/80">{description}</p>}
         </div>

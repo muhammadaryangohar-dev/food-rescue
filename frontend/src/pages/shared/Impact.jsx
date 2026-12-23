@@ -1,17 +1,17 @@
 // Impact (GET /api/impact/summary) and, for NGOs and admins, fairness (GET /api/fairness).
 import { useState } from 'react';
-import { Award, CircleCheckBig, Gauge, HandHeart, Layers, Percent, Scale, ShieldCheck, SlidersHorizontal, Trash2, Trophy, UsersRound } from 'lucide-react';
+import { Award, CircleCheckBig, Gauge, HandHeart, Info, Layers, Percent, Scale, ShieldCheck, Trash2, Trophy, UsersRound } from 'lucide-react';
 import { insightApi } from '../../api/index.js';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useT } from '../../context/PreferencesContext.jsx';
 import { useApi, useTitle } from '../../hooks/useApi.js';
 import { NGO_TYPE_LABEL, ORG_TYPE_LABEL } from '../../lib/constants.js';
 import { dayShort, num, percent } from '../../lib/format.js';
-import { Async, DataTable, EmptyState, Figures, PageHeader, Status, Tabs, Tag } from '../../components/ui/index.jsx';
+import { Async, Button, DataTable, EmptyState, Figures, PageHeader, Status, Tabs, Tag } from '../../components/ui/index.jsx';
 import { Board } from '../../components/ui/dashboard.jsx';
 import ChartPanel, { SERIES } from '../../components/domain/Chart.jsx';
 import { RankBadge } from '../ngo/NgoWidgets.jsx';
-import { FilterBar, SectionTitle } from '../ngo/NgoKit.jsx';
+import { SectionTitle } from '../ngo/NgoKit.jsx';
 
 /** The donors who gave the most, as a ranked list with a bar for each (so generous kitchens are seen). */
 function TopDonors({ rows }) {
@@ -21,7 +21,7 @@ function TopDonors({ rows }) {
     <Board title={t('Top donors')} description={t('The kitchens that gave the most food in this period')} icon={Trophy} tone="clay" pad={false}>
       <ol className="divide-line stagger divide-y">
         {rows.map((r, i) => (
-          <li key={r.donor} className="flex items-center gap-3 px-5 py-3">
+          <li key={r.donor} className="flex items-center gap-3 px-5 py-2">
             <RankBadge rank={i + 1} />
             <div className="min-w-0 flex-1">
               <div className="flex items-baseline justify-between gap-3">
@@ -36,6 +36,28 @@ function TopDonors({ rows }) {
           </li>
         ))}
       </ol>
+    </Board>
+  );
+}
+
+/** Where the rescued food went, by type of NGO, with a bar for each. */
+function WhereItWent({ rows }) {
+  const t = useT();
+  const most = Math.max(1, ...rows.map((r) => r.servings));
+  const total = rows.reduce((n, r) => n + r.servings, 0);
+  return (
+    <Board title={t('Where it went')} description={t('{n} servings rescued, by type of NGO', { n: num(total) })} icon={Layers} tone="blue">
+      <ul className="stagger space-y-5">
+        {rows.map((r) => (
+          <li key={r.ngoType}>
+            <div className="flex items-baseline justify-between gap-3 text-[0.9rem]">
+              <span className="font-semibold">{t(NGO_TYPE_LABEL[r.ngoType] ?? r.ngoType)}</span>
+              <span className="font-display font-semibold tabular-nums">{num(r.servings)} <span className="text-ink-soft font-sans text-[0.75rem] font-normal">{Math.round((r.servings / total) * 100)}%</span></span>
+            </div>
+            <span className="bg-sand mt-1.5 block h-1.5 overflow-hidden rounded-full"><span className="bg-green steps-bar block h-full rounded-full" style={{ width: `${(r.servings / most) * 100}%` }} /></span>
+          </li>
+        ))}
+      </ul>
     </Board>
   );
 }
@@ -64,18 +86,20 @@ export function ImpactReport({ scope, days, interval, showPrevented, ngoMine }) 
               <ChartPanel title={interval === 'week' ? t('Week by week') : t('Day by day')} unit={t('servings')} data={data.trend} xKey="period" formatX={dayShort}
                 series={[{ ...SERIES.rescued, name: t(SERIES.rescued.name) }, ...(showPrevented ? [{ ...SERIES.prevented, name: t(SERIES.prevented.name) }] : []), { ...SERIES.lost, name: t(SERIES.lost.name) }]} />
             )}
-            {x.shortfallAtPickup > 0 && <p className="mt-3 text-sm text-ink-soft">{t('Shortfall at pickup (donor handed over less than offered): {n} servings. It is not counted as lost.', { n: num(x.shortfallAtPickup) })}</p>}
-            <div className="mt-6 grid items-start gap-5 lg:grid-cols-2">
+            <div className="mt-5 grid items-start gap-5 lg:grid-cols-2">
               {data.topDonors.length > 0 && scope === 'all' && <TopDonors rows={data.topDonors} />}
-              {data.byNgoType.length > 0 && !ngoMine && (
-                <SectionTitle icon={Layers} tone="blue" title={t('Where it went')} className="!mb-0">
-                  <DataTable rows={data.byNgoType} rowKey={(r) => r.ngoType} columns={[
-                    { header: t('NGO type'), cell: (r) => t(NGO_TYPE_LABEL[r.ngoType] ?? r.ngoType) }, { header: t('Servings rescued'), align: 'right', cell: (r) => num(r.servings) },
-                  ]} />
-                </SectionTitle>
-              )}
+              <div className="grid gap-5">
+                {data.byNgoType.length > 0 && !ngoMine && <WhereItWent rows={data.byNgoType} />}
+                {(data.notes.length > 0 || x.shortfallAtPickup > 0) && (
+                  <Board title={t('Good to know')} icon={Info} tone="blue">
+                    <ul className="text-ink-soft space-y-2 text-[0.86rem] leading-relaxed">
+                      {x.shortfallAtPickup > 0 && <li>{t('Shortfall at pickup (donor handed over less than offered): {n} servings. It is not counted as lost.', { n: num(x.shortfallAtPickup) })}</li>}
+                      {data.notes.filter((n) => !n.startsWith('Shortfall at pickup')).map((n) => <li key={n}>{n}</li>)}
+                    </ul>
+                  </Board>
+                )}
+              </div>
             </div>
-            {data.notes.length > 0 && <ul className="mt-5 list-disc space-y-1 pl-5 text-sm text-ink-soft">{data.notes.map((n) => <li key={n}>{n}</li>)}</ul>}
           </>
         );
       }}
@@ -86,6 +110,7 @@ export function ImpactReport({ scope, days, interval, showPrevented, ngoMine }) 
 export function FairnessView({ ownNgoId }) {
   const t = useT();
   const [days, setDays] = useState(7);
+  const [all, setAll] = useState(false);
   const query = useApi(() => insightApi.fairness(days), [days]);
   return (
     <SectionTitle icon={Scale} tone="violet" title={t('Fairness between NGOs')} description={t('How food has been shared between verified NGOs. Least served first.')} actions={<Tabs label={t('Fairness window')} value={days} onChange={setDays} options={[[7, t('7 days')], [30, t('30 days')], [90, t('90 days')]]} />}>
@@ -100,7 +125,7 @@ export function FairnessView({ ownNgoId }) {
             ]} />
             <p className="text-ink-soft mb-4 max-w-[80ch] text-sm">{data.explanation}</p>
             {data.ngos.length === 0 ? <EmptyState title={t('No verified NGOs yet')} compact /> : (
-              <DataTable rows={data.ngos} rowKey={(r) => r.ngoId} caption={t('Fairness ledger')} columns={[
+              <><DataTable rows={all ? data.ngos : data.ngos.slice(0, 10)} rowKey={(r) => r.ngoId} caption={t('Fairness ledger')} columns={[
                 { header: t('NGO'), cell: (r) => (<><span className="font-semibold">{r.name}</span>{r.ngoId === ownNgoId && <Tag tone="active" icon={false} className="ml-2">{t('You')}</Tag>}<p className="text-sm text-ink-soft">{r.area}</p></>) },
                 { header: t('Received'), align: 'right', cell: (r) => num(r.received) },
                 { header: t('Share'), align: 'right', cell: (r) => `${r.sharePercent}%` },
@@ -109,6 +134,7 @@ export function FairnessView({ ownNgoId }) {
                 { header: t('Fairness points'), align: 'right', cell: (r) => `${r.fairnessPoints} / ${data.summary.fairnessWeight}` },
                 { header: t('Reliability'), cell: (r) => (r.reliability ? <Status value={r.reliability.level} /> : '-') },
               ]} />
+              {data.ngos.length > 10 && <p className="mt-3 text-center"><Button variant="quiet" size="sm" onClick={() => setAll((v) => !v)}>{all ? t('Show fewer') : t('Show all {n} NGOs', { n: data.ngos.length })}</Button></p>}</>
             )}
             <Board className="mt-5" title={t('By type of NGO')} icon={Layers} tone="blue">
               <dl className="stagger grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
@@ -140,13 +166,14 @@ export default function Impact() {
 
   return (
     <>
-      <PageHeader icon={HandHeart} title={admin || user.role === 'NGO' ? t('Impact and fairness') : t('Impact')} description={description} />
-      <FilterBar>
-        <span className="text-ink-soft inline-flex items-center gap-1.5 text-[0.82rem] font-semibold max-sm:hidden"><SlidersHorizontal size={15} aria-hidden />{t('Show')}</span>
-        {!admin && <Tabs label={t('Whose impact')} value={scope} onChange={setScope} options={[['mine', t('Ours')], ['all', t('Whole platform')]]} />}
-        <Tabs label={t('Period')} value={days} onChange={setDays} options={[[7, t('7 days')], [30, t('30 days')], [90, t('90 days')]]} />
-        <Tabs label={t('Grouping')} value={interval} onChange={setIntervalValue} options={[['day', t('Daily')], ['week', t('Weekly')]]} />
-      </FilterBar>
+      <PageHeader icon={HandHeart} title={admin || user.role === 'NGO' ? t('Impact and fairness') : t('Impact')} description={description}
+        actions={(
+          <div className="flex flex-wrap items-center gap-2">
+            {!admin && <Tabs label={t('Whose impact')} value={scope} onChange={setScope} options={[['mine', t('Ours')], ['all', t('Whole platform')]]} />}
+            <Tabs label={t('Period')} value={days} onChange={setDays} options={[[7, t('7 days')], [30, t('30 days')], [90, t('90 days')]]} />
+            <Tabs label={t('Grouping')} value={interval} onChange={setIntervalValue} options={[['day', t('Daily')], ['week', t('Weekly')]]} />
+          </div>
+        )} />
       <div className="mb-6">
         <ImpactReport scope={scope} days={days} interval={interval} showPrevented={!mine || user.donorType === 'RESTAURANT'} ngoMine={mine && user.role === 'NGO'} />
       </div>

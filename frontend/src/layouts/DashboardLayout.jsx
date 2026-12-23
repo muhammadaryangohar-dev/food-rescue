@@ -1,9 +1,9 @@
 // The signed-in shell: a pale sage sidebar with an emerald accent, and a white workspace. Food Riders get a
 // mobile-first shell with a bottom tab bar instead of a drawer.
-import { useEffect, useState } from 'react';
-import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Activity, BadgeCheck, Bell, Bike, CalendarDays, ChartNoAxesColumn, ClipboardList, Flag, FlaskConical, Gauge, History, House, KeyRound, LayoutDashboard, ListChecks, LogOut, Menu, PackageSearch, Settings, Shuffle, Soup, Tags, TrendingDown, Truck, UserRound, Users, X, Store, Wallet, Building2,
+  Activity, BadgeCheck, Bell, Bike, CalendarDays, ChartNoAxesColumn, ClipboardList, Flag, FlaskConical, Gauge, History, House, KeyRound, LayoutDashboard, ListChecks, LogOut, Menu, PackageSearch, Search, Settings, Shuffle, Soup, Tags, TrendingDown, Truck, UserRound, Users, X, Store, Wallet, Building2,
 } from 'lucide-react';
 import Brand from '../components/Brand.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
@@ -32,6 +32,10 @@ const NAV = {
     ['Today', [['', 'Overview', LayoutDashboard], ['offers', 'Offers', ListChecks], ['deliveries', 'Deliveries', Truck]]],
     ['Food', [['food', 'Available food', PackageSearch], ['requests', 'Our requests', ClipboardList], ['restaurants', 'Restaurants & marquees', Store]]],
     ['Organisation', [['riders', 'Food Riders', Bike], ['payouts', 'Rider pay', Wallet], ['impact', 'Impact and fairness', Activity], ['reports', 'Reports', Flag]]],
+  ],
+  rider: [
+    ['Rescue', [['', 'Home', House], ['available', 'Find tasks', PackageSearch], ['tasks', 'My tasks', ListChecks]]],
+    ['Work', [['organisations', 'My NGOs', Building2], ['record', 'My record', BadgeCheck], ['earnings', 'Earnings', Wallet]]],
   ],
   admin: [
     ['Operations', [['', 'Overview', LayoutDashboard], ['approvals', 'Approvals', BadgeCheck], ['monitoring', 'Monitoring', Gauge], ['reports', 'Reports', Flag]]],
@@ -96,6 +100,35 @@ export default function DashboardLayout({ area }) {
   const pathname = useRouteReset();
   const [open, setOpen] = useState(false);
   useEffect(() => setOpen(false), [pathname]);
+  // One tab slides from item to item (instead of each item switching on and off), so changing page is a single smooth move
+  const railRef = useRef(null);
+  // Find a page: type to narrow the menu, Enter opens the first match, Escape clears. "/" or Ctrl/Cmd+K jumps to the box.
+  const navigate = useNavigate();
+  const searchRef = useRef(null);
+  const [q, setQ] = useState('');
+  useEffect(() => {
+    const onKey = (e) => {
+      const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable;
+      if ((e.key === '/' && !typing) || (e.key.toLowerCase() === 'k' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); setOpen(true); searchRef.current?.focus(); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  useEffect(() => setQ(''), [pathname]);
+  const [tab, setTab] = useState({ y: 0, h: 0, on: false, ready: false });
+  useLayoutEffect(() => {
+    const rail = railRef.current;
+    if (!rail) return undefined;
+    const measure = () => {
+      const el = rail.querySelector('a.side-link[aria-current="page"]');
+      setTab((prev) => (el ? { y: el.offsetTop, h: el.offsetHeight, on: true, ready: prev.ready } : { ...prev, on: false }));
+    };
+    measure();
+    const frame = requestAnimationFrame(() => setTab((prev) => ({ ...prev, ready: true })));
+    const watch = new ResizeObserver(measure);
+    watch.observe(rail);
+    return () => { cancelAnimationFrame(frame); watch.disconnect(); };
+  }, [pathname, area, q]);
   useEffect(() => {
     if (!open) return undefined;
     const onKey = (e) => e.key === 'Escape' && setOpen(false);
@@ -106,46 +139,64 @@ export default function DashboardLayout({ area }) {
   const who = user.organisation?.name ?? 'FoodRescue';
   const kind = user.role === 'ADMIN' ? 'Platform administrator' : user.role === 'NGO' ? 'NGO' : DONOR_TYPE_LABEL[user.donorType];
   const [group, page] = useCrumbs(area, base, pathname);
+  const needle = q.trim().toLowerCase();
+  const groups = needle
+    ? NAV[area].map(([title, links]) => [title, links.filter(([, label]) => t(label).toLowerCase().includes(needle) || label.toLowerCase().includes(needle))]).filter(([, links]) => links.length)
+    : NAV[area];
 
   return (
-    <div className="app min-h-dvh lg:grid lg:grid-cols-[15.5rem_minmax(0,1fr)]">
+    <div className={cx('app min-h-dvh lg:grid lg:grid-cols-[15.5rem_minmax(0,1fr)]', area === 'rider' && 'max-lg:pb-[calc(4.75rem+env(safe-area-inset-bottom,0px))]')}>
       <a href="#main" className="btn btn-accent sr-only focus:not-sr-only focus:!fixed focus:top-2 focus:left-2 focus:z-[60]">{t('Skip to content')}</a>
       {open && <div className="fixed inset-0 z-40 bg-black/30 lg:hidden" onClick={() => setOpen(false)} aria-hidden />}
-      <aside id="sidebar" className={cx('app-sidebar fixed inset-y-0 left-0 z-50 flex w-[16.5rem] flex-col border-r pt-[env(safe-area-inset-top,0px)] lg:sticky lg:top-0 lg:z-10 lg:h-dvh lg:w-auto', !open && 'max-lg:invisible max-lg:-translate-x-full', 'transition-[translate,visibility] duration-200')}>
+      <aside id="sidebar" className={cx('side-rail fixed inset-y-0 left-0 z-50 flex w-[16.5rem] flex-col pt-[env(safe-area-inset-top,0px)] lg:sticky lg:top-0 lg:z-10 lg:h-dvh lg:w-auto', !open && 'max-lg:invisible max-lg:-translate-x-full', 'transition-[translate,visibility] duration-200')}>
         <div className="flex h-16 shrink-0 items-center justify-between px-5">
-          <Brand to={base} size="sm" />
-          <button type="button" className="hover:bg-[var(--color-sand)] grid size-10 cursor-pointer place-items-center rounded-md lg:hidden" onClick={() => setOpen(false)} aria-label={t('Close menu')}><X size={19} aria-hidden /></button>
+          <Brand to={base} size="sm" light />
+          <button type="button" className="grid size-10 cursor-pointer place-items-center rounded-md text-white hover:bg-white/10 lg:hidden" onClick={() => setOpen(false)} aria-label={t('Close menu')}><X size={19} aria-hidden /></button>
         </div>
-        <div className="side-card mx-3 mb-4 flex items-center gap-2.5 rounded-lg p-2.5">
-          <Avatar square size="sm" name={user.organisation?.name ?? 'Food Rescue'} />
-          <div className="min-w-0 leading-tight">
-            <p className="truncate text-[0.85rem] font-semibold" title={who}>{who}</p>
-            <p className="text-ink-soft truncate text-[0.74rem]">{kind}</p>
-          </div>
+        <div className="px-4 pt-1">
+          <label className="side-search flex h-10 items-center gap-2.5 rounded-xl pr-2 pl-3">
+            <Search size={16} strokeWidth={1.8} aria-hidden />
+            <input ref={searchRef} type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('Search')} aria-label={t('Search pages')} autoComplete="off"
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') { setQ(''); e.currentTarget.blur(); }
+                if (e.key === 'Enter' && groups.length) { const [path] = groups[0][1][0]; navigate(path ? `${base}/${path}` : base); }
+              }}
+              className="min-w-0 flex-1 bg-transparent text-[0.875rem] outline-none" />
+            {q && <button type="button" onClick={() => { setQ(''); searchRef.current?.focus(); }} className="side-clear grid size-6 shrink-0 cursor-pointer place-items-center rounded-full" aria-label={t('Clear search')}><X size={14} aria-hidden /></button>}
+          </label>
         </div>
-        <nav aria-label={t('Dashboard')} className="min-h-0 flex-1 overflow-y-auto px-3 pb-3 [scrollbar-width:thin]">
-          {NAV[area].map(([title, links]) => (
+        <nav aria-label={t('Dashboard')} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden pt-3 pb-3 pl-3 [scrollbar-width:none]">
+          <div ref={railRef} className="relative">
+          <span className={cx('side-tab', tab.on && 'is-on', tab.ready && 'is-ready')} style={{ transform: `translateY(${tab.y}px)`, height: tab.h }} aria-hidden />
+          {groups.map(([title, links]) => (
             <div key={title} className="mb-3.5">
-              <p className="px-2.5 pb-1 text-[0.72rem] font-semibold text-[#5b7566]">{t(title)}</p>
+              <p className="side-group px-2.5 pb-1.5 text-[0.72rem] font-semibold">{t(title)}</p>
               {links.map(([path, label, Icon]) => (
-                <NavLink key={path} to={path ? `${base}/${path}` : base} end={!path} className={({ isActive }) => cx('side-link mb-px flex items-center gap-2.5 rounded-md px-2.5 py-[0.42rem] text-[0.875rem]', isActive ? 'side-active font-semibold' : 'text-[#3c473f] hover:bg-[var(--color-sand)] hover:text-ink')}>
-                  {({ isActive }) => (<><Icon size={16} strokeWidth={isActive ? 2.1 : 1.7} className={isActive ? 'text-white' : 'text-[#5b7566]'} aria-hidden />{t(label)}</>)}
+                <NavLink key={path} to={path ? `${base}/${path}` : base} end={!path} className={({ isActive }) => cx('side-link mb-1 flex items-center gap-3 py-[0.7rem] pr-3 pl-4 text-[0.9rem]', isActive ? 'side-active font-semibold' : 'side-idle')}>
+                  {({ isActive }) => (<><Icon size={17} strokeWidth={isActive ? 2.1 : 1.7} aria-hidden />{t(label)}</>)}
                 </NavLink>
               ))}
             </div>
           ))}
+          {!groups.length && <p className="text-ink-soft px-4 py-3 text-[0.85rem]">{t('No page matches "{q}"', { q: q.trim() })}</p>}
+          </div>
         </nav>
-        <div className="flex items-center gap-1 border-t border-[#e1eae2] p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]">
-          <NavLink to={`${base}/profile`} className={({ isActive }) => cx('flex min-w-0 flex-1 items-center gap-2.5 rounded-md p-1.5', isActive ? 'bg-white' : 'hover:bg-[var(--color-sand)]')}>
-            <Avatar size="sm" name={user.name} />
-            <span className="min-w-0 leading-tight"><span className="block truncate text-[0.85rem] font-semibold">{user.name}</span><span className="text-ink-soft block text-[0.74rem]">{t('Profile and password')}</span></span>
-          </NavLink>
-          <button type="button" onClick={signOut} className="text-ink-soft hover:text-ink grid size-9 shrink-0 cursor-pointer place-items-center rounded-md hover:bg-[var(--color-sand)]" aria-label={t('Log out')} title={t('Log out')}><LogOut size={16} aria-hidden /></button>
+        <div className="side-foot border-t px-4 py-3">
+          <div className="flex items-center gap-1">
+            <NavLink to={`${base}/profile`} title={t('Profile and password')} className={({ isActive }) => cx('side-profile -ml-2 flex min-w-0 flex-1 items-center gap-2.5 rounded-xl px-2 py-1.5', isActive && 'is-on')}>
+              <span className="side-me grid size-8 shrink-0 place-items-center rounded-full text-[0.72rem] font-semibold" aria-hidden>{user.name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase()}</span>
+              <span className="min-w-0 leading-tight">
+                <span className="block truncate text-[0.86rem] font-medium">{user.name}</span>
+                {user.role !== 'ADMIN' && <span className="text-ink-soft block truncate text-[0.72rem]">{who}</span>}
+              </span>
+            </NavLink>
+            <button type="button" onClick={signOut} className="side-out grid size-9 shrink-0 cursor-pointer place-items-center rounded-full" aria-label={t('Log out')} title={t('Log out')}><LogOut size={16} aria-hidden /></button>
+          </div>
         </div>
       </aside>
 
       <div className="app-workspace min-w-0">
-        <div className="border-line sticky top-[env(safe-area-inset-top,0px)] z-30 flex h-16 items-center gap-2 border-b bg-[var(--color-surface)]/90 px-4 backdrop-blur sm:gap-3 sm:px-8">
+        <div className="border-line sticky top-[env(safe-area-inset-top,0px)] z-30 flex h-16 items-center gap-2 border-b bg-[var(--color-surface)]/90 px-4 backdrop-blur sm:gap-3 sm:px-8 lg:rounded-tl-[1.5rem]">
           <button type="button" className="btn btn-quiet !px-2.5 lg:!hidden" onClick={() => setOpen(true)} aria-label={t('Open menu')} aria-expanded={open} aria-controls="sidebar"><Menu size={18} aria-hidden /></button>
           <p className="min-w-0 flex-1 truncate text-[0.85rem]">
             <span className="text-ink-soft max-sm:hidden">{t(group)} <span aria-hidden className="mx-1">/</span> </span><span className="font-semibold">{t(page)}</span>
@@ -157,43 +208,20 @@ export default function DashboardLayout({ area }) {
         </div>
         <main id="main" key={pathname} className="page-enter mx-auto w-full max-w-[78rem] px-4 py-6 sm:px-8"><Outlet /></main>
       </div>
+      {area === 'rider' && (
+        <nav aria-label="Rider" className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-line bg-[var(--color-surface)]/95 pb-[env(safe-area-inset-bottom,0px)] backdrop-blur lg:hidden">
+          {RIDER_BOTTOM.map(([path, label, Icon]) => (
+            <NavLink key={path} to={path ? `/rider/${path}` : '/rider'} end={!path} className={({ isActive }) => cx('flex min-h-[4.25rem] flex-col items-center justify-center gap-1 text-[0.72rem] font-semibold', isActive ? 'text-green' : 'text-ink-soft')}>
+              {({ isActive }) => (<><span className={cx('rounded-full px-3 py-0.5 transition-colors duration-200', isActive && 'bg-green-soft')}><Icon size={21} aria-hidden /></span>{t(label)}</>)}
+            </NavLink>
+          ))}
+        </nav>
+      )}
     </div>
   );
 }
 
+/** Food Riders use the same sidebar shell as everyone else; on a phone a bottom tab bar replaces the drawer for the main pages. */
 export function RiderLayout() {
-  const { user, signOut } = useAuth();
-  const t = useT();
-  const pathname = useRouteReset();
-  return (
-    <div className="app app-workspace min-h-dvh pb-[calc(4.75rem+env(safe-area-inset-bottom,0px))] md:pb-0">
-      <a href="#main" className="btn btn-accent sr-only focus:not-sr-only focus:!fixed focus:top-2 focus:left-2 focus:z-[60]">{t('Skip to content')}</a>
-      <header className="app-sidebar sticky top-[env(safe-area-inset-top,0px)] z-30 border-b">
-        <div className="mx-auto flex h-16 max-w-5xl items-center gap-3 px-4">
-          {/* on small phones only the mark, so the top bar fits 360px */}
-          <span className="max-sm:hidden"><Brand to="/rider" size="sm" /></span>
-          <span className="sm:hidden"><Brand to="/rider" size="sm" markOnly /></span>
-          <nav aria-label="Rider" className="ml-4 hidden gap-1 md:flex">
-            {RIDER_TABS.map(([path, label]) => (
-              <NavLink key={path} to={path ? `/rider/${path}` : '/rider'} end={!path} className={({ isActive }) => cx('side-link rounded-md px-3 py-2 text-sm font-semibold', isActive ? 'side-active' : 'text-[#3c473f] hover:bg-[var(--color-sand)]')}>{t(label)}</NavLink>
-            ))}
-          </nav>
-          <div className="ml-auto flex items-center">
-            <PreferenceSwitches />
-            <Bell_ base="/rider" />
-            <NavLink to="/rider/profile" className="text-ink-soft grid size-10 place-items-center rounded-md hover:bg-[var(--color-sand)] md:hidden" aria-label={t('Profile')}><UserRound size={19} aria-hidden /></NavLink>
-            <button type="button" onClick={signOut} className="text-ink-soft grid size-10 cursor-pointer place-items-center rounded-md hover:bg-[var(--color-sand)]" aria-label={`${t('Log out')} ${user.name}`}><LogOut size={19} aria-hidden /></button>
-          </div>
-        </div>
-      </header>
-      <main id="main" key={pathname} className="page-enter mx-auto w-full max-w-3xl px-4 py-5"><Outlet /></main>
-      <nav aria-label="Rider" className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-line bg-[var(--color-surface)]/95 pb-[env(safe-area-inset-bottom,0px)] backdrop-blur md:hidden">
-        {RIDER_BOTTOM.map(([path, label, Icon]) => (
-          <NavLink key={path} to={path ? `/rider/${path}` : '/rider'} end={!path} className={({ isActive }) => cx('flex min-h-[4.25rem] flex-col items-center justify-center gap-1 text-[0.72rem] font-semibold', isActive ? 'text-green' : 'text-ink-soft')}>
-            {({ isActive }) => (<><span className={cx('rounded-full px-3 py-0.5 transition-colors duration-200', isActive && 'bg-green-soft')}><Icon size={21} aria-hidden /></span>{t(label)}</>)}
-          </NavLink>
-        ))}
-      </nav>
-    </div>
-  );
+  return <DashboardLayout area="rider" />;
 }

@@ -9,9 +9,9 @@ import { useT } from '../../context/PreferencesContext.jsx';
 import { useApi, useTitle } from '../../hooks/useApi.js';
 import { num, pkDate, dateOnly } from '../../lib/format.js';
 import { Async, ButtonLink, EmptyState, Figures, Notice, QuantityBar, Skeleton, Tag, Urgency, cx } from '../../components/ui/index.jsx';
-import { Board, BoardEmpty, BoardLink, Columns, Shortcuts, Welcome, greeting } from '../../components/ui/dashboard.jsx';
+import { Board, BoardLink, Columns, QuietRow, Shortcuts, greeting } from '../../components/ui/dashboard.jsx';
+import { CommandBanner, Glance } from '../admin/CommandCentre.jsx';
 import { VerificationNotice } from '../../components/domain/Common.jsx';
-import { HeroStats } from './DonorKit.jsx';
 import { PickupBoard, awaitingPickup } from './Handovers.jsx';
 import { quantityParts } from './Listings.jsx';
 import { WeeklyFoodChart } from './FoodSummary.jsx';
@@ -90,9 +90,8 @@ function ForecastSkeleton() {
 }
 
 /** Today's forecast per dish, with one clear "cook this much" line on top. */
-function CookToday() {
+function CookToday({ query }) {
   const t = useT();
-  const query = useApi(() => foodApi.forecast(pkDate()), []);
   const data = query.data;
   return (
     <Board title={t('Cook this much today')} description={data ? `${t(data.weekday)}, ${dateOnly(data.date)}` : t('Forecast from your same-weekday sales')}
@@ -159,6 +158,33 @@ function WeeklyBoard() {
   );
 }
 
+/** The card beside the banner: how much to cook today and how much of it is planned. */
+function TodayCard({ query }) {
+  const t = useT();
+  const d = query.data;
+  const items = d?.items ?? [];
+  const total = items.filter((i) => i.forecast !== null).reduce((s, i) => s + i.forecast, 0);
+  const planned = items.filter((i) => i.record).length;
+  const share = items.length ? Math.round((planned / items.length) * 100) : 0;
+  return (
+    <Board icon={ChefHat} tone="green" title={t('Today\'s plan')} description={t('Servings the forecast says to cook')} className="h-full">
+      {query.loading ? <Skeleton className="h-24 w-full" /> : items.length === 0 ? (
+        <div className="flex h-full flex-col justify-center gap-3">
+          <p className="text-ink-soft text-[0.88rem]">{t('Add your dishes to start forecasting.')}</p>
+          <Link className="btn btn-primary btn-sm self-start" to="/restaurant/planner">{t('Add your dishes')}</Link>
+        </div>
+      ) : (
+        <div className="flex h-full flex-col justify-center">
+          <p className="font-display text-[2.6rem] leading-none font-semibold tabular-nums">{num(total)}<span className="text-ink-soft text-lg font-medium"> {t('servings')}</span></p>
+          <div className="bg-sand-deep/60 mt-3 h-2 overflow-hidden rounded-full" role="img" aria-label={t('{n} of {all} dishes planned', { n: planned, all: items.length })}><span className="bg-green block h-full rounded-full" style={{ width: `${Math.max(share, 2)}%` }} /></div>
+          <p className="text-ink-soft mt-2 text-[0.85rem]">{t('{n} of {all} dishes planned', { n: planned, all: items.length })}</p>
+          {planned < items.length && <Link className="btn btn-primary btn-sm mt-3 self-start" to="/restaurant/planner">{t('Plan today')}</Link>}
+        </div>
+      )}
+    </Board>
+  );
+}
+
 export default function RestaurantOverview() {
   useTitle('Overview');
   const t = useT();
@@ -167,34 +193,46 @@ export default function RestaurantOverview() {
   const listings = useApi(() => listingApi.list({ status: 'OPEN' }), [], { poll: 45_000 });
   const offers = useApi(() => allocationApi.list({ status: 'PROPOSED' }), [], { poll: 45_000 });
   const impact = useApi(() => insightApi.impact({ scope: 'mine', days: 30 }), []);
-  const readyCount = tasks.data ? awaitingPickup(tasks.data).length : '-';
+  const forecast = useApi(() => foodApi.forecast(pkDate()), [], { enabled: user.verified });
+  const ready = tasks.data ? awaitingPickup(tasks.data).length : undefined;
+  const waiting = offers.data?.length;
+  const needsYou = ready !== undefined && waiting !== undefined ? ready + waiting : undefined;
+  const totals = impact.data?.totals;
 
   return (
     <>
-      <Welcome hello={`${t(greeting())}, ${user.name.split(' ')[0]}`} title={t('Today in your kitchen')} description={t('Cook what the forecast says, hand over what is accepted, and list what is left.')}
-        actions={user.verified && (
-          <>
-            <ButtonLink to="/restaurant/planner" variant="quiet"><CalendarCheck size={17} aria-hidden />{t('Plan today')}</ButtonLink>
-            <ButtonLink to="/restaurant/listings/new" variant="accent"><Plus size={17} aria-hidden />{t('List surplus food')}</ButtonLink>
-          </>
-        )}>
-        <HeroStats items={[
-          { label: t('Open listings'), value: listings.data ? listings.data.length : '-', icon: Soup },
-          { label: t('Offers waiting'), value: offers.data ? offers.data.length : '-', icon: ListChecks },
-          { label: t('Ready to hand over'), value: readyCount, icon: KeyRound },
-          impact.data && { label: t('Rescued, 30 days'), value: num(impact.data.totals.rescued), icon: HandHeart },
-        ]} />
-      </Welcome>
+      <div className="@container mb-6">
+        <div className={cx('grid gap-5', user.verified && '@5xl:grid-cols-[minmax(0,1fr)_21rem]')}>
+          <CommandBanner
+            className="!mb-0"
+            hello={`${t(greeting())}, ${user.name.split(' ')[0]}`}
+            kicker={t('Today in your kitchen')}
+            statement={needsYou === undefined ? t('Gathering the latest') : needsYou === 0 ? t('All clear. Nothing is waiting on you.') : `${needsYou} ${needsYou === 1 ? t('thing needs') : t('things need')} ${t('you right now.')}`}
+            action={user.verified && (
+              <>
+                <ButtonLink to="/restaurant/listings/new" variant="accent"><Plus size={16} aria-hidden />{t('List surplus food')}</ButtonLink>
+                <ButtonLink to="/restaurant/planner" variant="accent"><CalendarCheck size={16} aria-hidden />{t('Plan today')}</ButtonLink>
+              </>
+            )}
+            figures={[
+              { label: t('Open listings'), value: listings.data?.length },
+              { label: t('Ready to hand over'), value: ready },
+              { label: t('Rescued, 30 days'), value: totals ? totals.rescued : undefined },
+              { label: t('Offers waiting'), value: waiting },
+            ]}
+            label={t('Right now')}
+            side={false} />
+          {user.verified && <TodayCard query={forecast} />}
+        </div>
+      </div>
       <VerificationNotice />
 
-      {impact.loading ? <Skeleton className="mb-6 h-[6.5rem] w-full !rounded-[var(--radius-lg)]" /> : impact.data && (
-        <Figures className="mb-6" items={[
-          { label: t('Rescued, 30 days'), value: num(impact.data.totals.rescued), note: t('servings delivered and verified'), icon: CircleCheckBig, chip: 'green' },
-          { label: t('Prevented, 30 days'), value: num(impact.data.totals.prevented), note: t('servings not over-cooked'), icon: ShieldCheck, chip: 'blue' },
-          { label: t('Deliveries, 30 days'), value: num(impact.data.totals.deliveries ?? 0), note: t('verified handovers to NGOs'), icon: Truck, chip: 'violet' },
-          { label: t('Lost, 30 days'), value: num(impact.data.totals.lost), note: t('expired or lost on the way'), icon: Trash2, chip: impact.data.totals.lost > 0 ? 'red' : 'clay', tone: impact.data.totals.lost > 0 ? 'warn' : undefined },
-        ]} />
-      )}
+      <Glance title={t('Last 30 days')} items={[
+        { label: t('Rescued, 30 days'), value: totals ? num(totals.rescued) : '-', note: t('servings delivered and verified') },
+        { label: t('Prevented, 30 days'), value: totals ? num(totals.prevented) : '-', note: t('servings not over-cooked') },
+        { label: t('Deliveries, 30 days'), value: totals ? num(totals.deliveries ?? 0) : '-', note: t('verified handovers to NGOs') },
+        { label: t('Lost, 30 days'), value: totals ? num(totals.lost) : '-', note: t('expired or lost on the way') },
+      ]} />
 
       <Columns aside={(
         <>
@@ -207,19 +245,19 @@ export default function RestaurantOverview() {
           <Board title={t('Ready to hand over')} icon={KeyRound} tone="clay" pad={false} action={<BoardLink to="/restaurant/handovers">{t('All handovers')}</BoardLink>}>
             <Async query={tasks}>
               {(all) => {
-                const waiting = awaitingPickup(all);
-                return waiting.length ? <PickupBoard tasks={waiting.slice(0, 4)} base="/restaurant" /> : <BoardEmpty icon={KeyRound} title={t('Nothing waiting for pickup')}>{t('Accepted food shows up here. The rider shows you a code when they arrive.')}</BoardEmpty>;
+                const list = awaitingPickup(all);
+                return list.length ? <PickupBoard tasks={list.slice(0, 4)} base="/restaurant" /> : <QuietRow icon={KeyRound} title={t('Nothing waiting for pickup')}>{t('The rider shows you a code when they arrive.')}</QuietRow>;
               }}
             </Async>
           </Board>
         </>
       )}>
-        {user.verified && <CookToday />}
+        {user.verified && <CookToday query={forecast} />}
         {user.verified && <WeeklyBoard />}
         <Board title={t('Open surplus')} description={t('Food still waiting for an NGO')} icon={Soup} tone="clay" pad={false} action={<BoardLink to="/restaurant/listings">{t('All listings')}</BoardLink>}>
           <Async query={listings}>
             {(open) => (open.length === 0 ? (
-              <BoardEmpty icon={Soup} title={t('No open listings')}>{t('Cooked too much? List it while it is fresh: matching offers it to a nearby NGO.')}</BoardEmpty>
+              <QuietRow icon={Soup} title={t('No open listings')} action={user.verified && <ButtonLink to="/restaurant/listings/new" size="sm">{t('List surplus food')}</ButtonLink>}>{t('Cooked too much? List it while it is fresh: matching offers it to a nearby NGO.')}</QuietRow>
             ) : (
               <ul className="divide-line stagger divide-y">
                 {open.slice(0, 5).map((l) => (

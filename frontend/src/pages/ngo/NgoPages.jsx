@@ -19,7 +19,8 @@ import {
   Async, Button, ButtonLink, ConfirmDialog, DataTable, EmptyState, Facts, Field, FormError, Input, Modal, Notice, PageHeader, Panel,
   Figures, QuantityBar, SearchInput, Select, Skeleton, Status, Tabs, Tag, Textarea, Urgency, Pagination, usePages, cx,
 } from '../../components/ui/index.jsx';
-import { Board, BoardEmpty, BoardLink, Columns, Shortcuts, Welcome, greeting } from '../../components/ui/dashboard.jsx';
+import { Board, BoardEmpty, BoardLink, Columns, QuietRow, Shortcuts, Welcome, greeting } from '../../components/ui/dashboard.jsx';
+import { CommandBanner, Glance } from '../admin/CommandCentre.jsx';
 import { HandoverRow } from '../../components/domain/Handover.jsx';
 import JourneyTrail from '../../components/domain/JourneyTrail.jsx';
 import LeafletMap from '../../components/domain/Map.jsx';
@@ -175,6 +176,25 @@ function RowsSkeleton({ rows = 3, label }) {
   );
 }
 
+/** The card beside the banner: the reliability score, the level and what it is made of. */
+function ReliabilityCard({ data }) {
+  const t = useT();
+  return (
+    <Board icon={Gauge} tone="violet" title={t('Reliability')} description={t('How often you answer offers in time')} className="h-full">
+      {!data ? <Skeleton className="h-24 w-full" /> : (
+        <div className="flex h-full flex-col justify-center">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="font-display text-[2.6rem] leading-none font-semibold tabular-nums">{data.score ?? t('New')}{data.score !== null && <span className="text-ink-soft text-lg font-medium"> / 100</span>}</p>
+            <Status value={data.level} />
+          </div>
+          {data.score !== null && <div className="bg-sand-deep/60 mt-3 h-2 overflow-hidden rounded-full" role="img" aria-label={`${data.score} / 100`}><span className="bg-green block h-full rounded-full" style={{ width: `${Math.max(2, data.score)}%` }} /></div>}
+          <p className="text-ink-soft mt-3 text-[0.85rem]">{data.explanation}</p>
+        </div>
+      )}
+    </Board>
+  );
+}
+
 export function NgoOverview() {
   useTitle('Overview');
   const t = useT();
@@ -187,52 +207,41 @@ export function NgoOverview() {
   const pay = useUnpaidRides();
   const org = user.organisation;
   const score = reliability.data;
+  const toAnswer = offers.data?.length;
+  const payDue = pay.data ? (pay.data.rides.length > 0 ? 1 : 0) : undefined;
+  const needsYou = toAnswer !== undefined && payDue !== undefined ? toAnswer + payDue : undefined;
 
   return (
     <>
-      <Welcome hello={`${t(greeting())}, ${user.name.split(' ')[0]}`} title={t("What's coming your way")}
-        description={t('{type} in {area} · up to {n} servings a day', { type: t(NGO_TYPE_LABEL[org.ngoType] ?? 'NGO'), area: org.area, n: org.dailyCapacity })}
-        actions={(
-          <>
-            {user.verified && <ButtonLink to="/ngo/requests/new" variant="accent"><Plus size={17} aria-hidden />{t('Request food')}</ButtonLink>}
-            <ButtonLink to="/ngo/food" variant="quiet"><PackageSearch size={17} aria-hidden />{t('Available food')}</ButtonLink>
-          </>
-        )}>
-        <HeroStats items={[
-          { label: t('Open requests'), value: requests.data ? requests.data.length : '-', icon: ClipboardList },
-          { label: t('Servings a day'), value: org.dailyCapacity ?? '-', icon: Soup },
-          { label: t('Deliveries, 7 days'), value: week.data ? num(week.data.totals.deliveries) : '-', icon: Truck },
-          { label: t('Reliability'), value: score ? (score.score ?? t('New')) : '-', icon: Gauge },
-        ]} />
-      </Welcome>
+      <div className="@container mb-6">
+        <div className="grid gap-5 @5xl:grid-cols-[minmax(0,1fr)_21rem]">
+          <CommandBanner
+            className="!mb-0"
+            hello={`${t(greeting())}, ${user.name.split(' ')[0]}`}
+            kicker={t("What's coming your way")}
+            statement={needsYou === undefined ? t('Gathering the latest') : needsYou === 0 ? t('All clear. Nothing is waiting on you.') : `${needsYou} ${needsYou === 1 ? t('thing needs') : t('things need')} ${t('you right now.')}`}
+            action={user.verified && <ButtonLink to="/ngo/requests/new" variant="accent"><Plus size={16} aria-hidden />{t('Request food')}</ButtonLink>}
+            figures={[
+              { label: t('Open requests'), value: requests.data?.length },
+              { label: t('Servings a day'), value: org.dailyCapacity ?? undefined },
+              { label: t('Deliveries, 7 days'), value: week.data ? week.data.totals.deliveries : undefined },
+              { label: t('Offers to answer'), value: toAnswer },
+            ]}
+            label={t('Right now')}
+            side={false} />
+          <ReliabilityCard data={score} />
+        </div>
+      </div>
       <VerificationNotice />
 
-      <Figures className="mb-6" items={[
-        { label: t('Offers to answer'), value: offers.data?.length ?? '-', note: t('each one has a time limit'), icon: ListChecks, chip: 'clay', tone: offers.data?.length ? 'warn' : undefined },
-        { label: t('Food coming'), value: tasks.data ? incoming(tasks.data).length : '-', note: t('deliveries in progress'), icon: Truck, chip: 'blue' },
-        { label: t('People fed, 7 days'), value: week.data ? num(week.data.totals.rescued) : '-', note: t('servings received (one serving feeds one person)'), icon: HandHeart, chip: 'green' },
-        { label: t('Rider pay due'), value: pay.data ? `Rs ${num(pay.data.unpaidRs)}` : '-', note: pay.data ? t('{n} ride(s) to pay', { n: pay.data.rides.length }) : '', icon: Wallet, chip: 'violet' },
+      <Glance title={t('Last 7 days')} items={[
+        { label: t('People fed, 7 days'), value: week.data ? num(week.data.totals.rescued) : '-', note: t('servings received (one serving feeds one person)') },
+        { label: t('Food coming'), value: tasks.data ? incoming(tasks.data).length : '-', note: t('deliveries in progress') },
+        { label: t('Rider pay due'), value: pay.data ? `Rs ${num(pay.data.unpaidRs)}` : '-', note: pay.data ? t('{n} ride(s) to pay', { n: pay.data.rides.length }) : '' },
       ]} />
 
       <Columns aside={(
         <>
-          <Board title={t('Open requests')} icon={ClipboardList} tone="violet" pad={false} action={<BoardLink to="/ngo/requests">{t('All')}</BoardLink>}>
-            {requests.loading ? <RowsSkeleton rows={2} label={t('Loading')} /> : (
-              <Async query={requests}>
-                {(list) => (list.length === 0 ? <BoardEmpty icon={ClipboardList} title={t('No open requests')}>{t('Ask for food so matching can find it for you.')}</BoardEmpty> : (
-                  <ul className="divide-line stagger divide-y">
-                    {list.slice(0, 4).map((r) => (
-                      <li key={r.id} className="px-4 py-3.5 sm:px-5">
-                        <p><Link className="link text-[0.93rem]" to={`/ngo/requests/${r.id}`}>{r.requestedQuantity} × {r.category.name}</Link></p>
-                        <p className="text-ink-soft mb-2 text-[0.8rem]">{t('by {when}', { when: dateTime(r.requiredBy) })}</p>
-                        <QuantityBar label={r.category.name} total={r.requestedQuantity} parts={requestParts(r.quantities, t)} />
-                      </li>
-                    ))}
-                  </ul>
-                ))}
-              </Async>
-            )}
-          </Board>
           <Shortcuts title={t('Quick actions')} items={[
             user.verified && { to: '/ngo/requests/new', icon: Plus, label: t('Request food'), hint: t('Matching looks for it straight away'), tone: 'clay' },
             { to: '/ngo/food', icon: PackageSearch, label: t('Available food'), hint: t('See open surplus'), tone: 'green' },
@@ -241,13 +250,12 @@ export function NgoOverview() {
             { to: '/ngo/impact', icon: Activity, label: t('Impact and fairness'), hint: t('What you have received'), tone: 'green' },
           ]} />
           <RiderPayBoard query={pay} />
-          <Reliability data={score} />
         </>
       )}>
         <Board title={t('Waiting for your answer')} description={t('Offers expire if nobody answers, and ignored offers lower your reliability score.')} icon={ListChecks} tone="clay" pad={false} action={<BoardLink to="/ngo/offers">{t('All offers')}</BoardLink>}>
           {offers.loading ? <RowsSkeleton label={t('Loading')} /> : (
             <Async query={offers}>
-              {(list) => (list.length === 0 ? <BoardEmpty icon={ListChecks} title={t('No offers to answer')}>{t('New offers appear here as soon as food matches one of your requests.')}</BoardEmpty> : (
+              {(list) => (list.length === 0 ? <QuietRow icon={ListChecks} title={t('No offers to answer')}>{t('New offers appear here as soon as food matches one of your requests.')}</QuietRow> : (
                 <ul className="divide-line stagger divide-y">
                   {list.map((a) => (
                     <li key={a.id} className="px-4 py-4 sm:px-5">
@@ -274,7 +282,25 @@ export function NgoOverview() {
         <Board title={t('Incoming food')} description={t('Arrival times refresh every 20 seconds while a rider is on the road.')} icon={Truck} tone="blue" pad={false} action={<BoardLink to="/ngo/deliveries">{t('All deliveries')}</BoardLink>}>
           {tasks.loading ? <RowsSkeleton label={t('Loading deliveries')} /> : (
             <Async query={tasks}>
-              {(all) => (incoming(all).length ? <><IncomingList tasks={incoming(all)} limit={4} liveLimit={MAX_LIVE_ETAS} /><CodeHint /></> : <BoardEmpty icon={Truck} title={t('Nothing on its way')}>{t('Accepted offers appear here with a live arrival time and the delivery code.')}</BoardEmpty>)}
+              {(all) => (incoming(all).length ? <><IncomingList tasks={incoming(all)} limit={4} liveLimit={MAX_LIVE_ETAS} /><CodeHint /></> : <QuietRow icon={Truck} title={t('Nothing on its way')}>{t('Accepted offers appear here with a live arrival time and the delivery code.')}</QuietRow>)}
+            </Async>
+          )}
+        </Board>
+
+        <Board title={t('Open requests')} icon={ClipboardList} tone="violet" pad={false} action={<BoardLink to="/ngo/requests">{t('All')}</BoardLink>}>
+          {requests.loading ? <RowsSkeleton rows={2} label={t('Loading')} /> : (
+            <Async query={requests}>
+              {(list) => (list.length === 0 ? <QuietRow icon={ClipboardList} title={t('No open requests')} action={user.verified && <ButtonLink to="/ngo/requests/new" size="sm">{t('Request food')}</ButtonLink>}>{t('Ask for food so matching can find it for you.')}</QuietRow> : (
+                <ul className="divide-line stagger divide-y">
+                  {list.slice(0, 4).map((r) => (
+                    <li key={r.id} className="px-4 py-3.5 sm:px-5">
+                      <p><Link className="link text-[0.93rem]" to={`/ngo/requests/${r.id}`}>{r.requestedQuantity} × {r.category.name}</Link></p>
+                      <p className="text-ink-soft mb-2 text-[0.8rem]">{t('by {when}', { when: dateTime(r.requiredBy) })}</p>
+                      <QuantityBar label={r.category.name} total={r.requestedQuantity} parts={requestParts(r.quantities, t)} />
+                    </li>
+                  ))}
+                </ul>
+              ))}
             </Async>
           )}
         </Board>
@@ -693,7 +719,7 @@ export function Deliveries() {
                 ]} />
                 <div className="toolbar">
                   <Tabs label={t('Filter')} value={tab} onChange={setTab} options={[['incoming', t('Incoming'), current.length], ['past', t('History'), past.length]]} />
-                  {tab === 'incoming' && onRoad > 0 && <p className="toolbar-end text-ink-soft inline-flex items-center gap-2 text-[0.82rem]"><span className="live-dot" aria-hidden />{t('Live arrival times refresh every 20 seconds (first {n} riders).', { n: Math.min(onRoad, MAX_LIVE_ETAS) })}</p>}
+                  {tab === 'incoming' && onRoad > 0 && <p className="toolbar-end text-ink-soft inline-flex items-center gap-2 text-[0.82rem]">{t('Live arrival times refresh every 20 seconds (first {n} riders).', { n: Math.min(onRoad, MAX_LIVE_ETAS) })}</p>}
                 </div>
                 {tab === 'incoming' && (current.length ? <Panel pad={false} className="fade-in overflow-hidden"><IncomingList tasks={current} liveLimit={MAX_LIVE_ETAS} /><CodeHint /></Panel> : (
                   <EmptyState icon={Truck} title={t('Nothing on its way')} action={<ButtonLink to="/ngo/offers" size="sm">{t('See offers')}</ButtonLink>}

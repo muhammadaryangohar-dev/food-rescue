@@ -448,7 +448,7 @@ export function usePages(rows, size = 12) {
 }
 
 /** columns: [{ header, cell(row), className, align }] */
-export function DataTable({ columns, rows, empty, rowKey = (r) => r.id, pageSize = 12, caption }) {
+export function DataTable({ columns, rows, empty, rowKey = (r) => r.id, pageSize = 12, caption, onRowClick, rowLabel }) {
   const t = useT();
   const { slice, ...paging } = usePages(rows, pageSize);
   if (rows.length === 0) return empty ?? <EmptyState title="Nothing here yet" />;
@@ -460,7 +460,13 @@ export function DataTable({ columns, rows, empty, rowKey = (r) => r.id, pageSize
           <thead><tr>{columns.map((c) => <th key={c.header} scope="col" className={cx(c.align === 'right' && 'text-right')}>{c.header || <span className="sr-only">{t('Actions')}</span>}</th>)}</tr></thead>
           <tbody>
             {slice.map((row) => (
-              <tr key={rowKey(row)}>
+              <tr key={rowKey(row)} className={cx(onRowClick && 'row-click')}
+                {...(onRowClick ? {
+                  tabIndex: 0,
+                  'aria-label': rowLabel?.(row),
+                  onClick: (e) => { if (!e.target.closest('button, a, input, select, label, textarea')) onRowClick(row); },
+                  onKeyDown: (e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onRowClick(row); } },
+                } : {})}>
                 {columns.map((c) => <td key={c.header} data-label={c.header} className={cx(c.className, c.align === 'right' && 'md:text-right')}><div>{c.cell(row)}</div></td>)}
               </tr>
             ))}

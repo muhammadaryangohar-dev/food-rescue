@@ -121,25 +121,25 @@ export default function RegisterForm({ active }) {
       <div className="auth-enter">
         <Heading tabIndex={-1} className="auth-title">{t('Join the movement')}</Heading>
         <p className="text-ink-soft mt-2">{t('How will you take part? Pick one to get started. It takes a few minutes.')}</p>
-        <ul className="stagger mt-7 grid gap-3 sm:grid-cols-2">
+        <ul className="stagger mt-5 grid gap-2.5 sm:grid-cols-2">
           {ROLES.map(({ id, icon: Icon, title, body }, i) => (
             <li key={id}>
               <button type="button" onClick={() => setParams({ as: id })} className="role-tile group">
                 <ArrowUpRight size={18} className="role-arrow" aria-hidden />
-                <span className="icon-chip role-icon !size-13 !rounded-2xl" data-tone={i % 2 ? 'clay' : 'green'} aria-hidden><Icon size={23} /></span>
+                <span className="icon-chip role-icon !size-11 !rounded-xl" data-tone={i % 2 ? 'clay' : 'green'} aria-hidden><Icon size={21} /></span>
                 <span className="pr-4">
-                  <span className="font-display block text-lg leading-snug font-bold">{t(title)}</span>
-                  <span className="text-ink-soft mt-1 block text-sm">{t(body)}</span>
+                  <span className="font-display block text-base leading-snug font-bold">{t(title)}</span>
+                  <span className="text-ink-soft mt-0.5 block text-[0.82rem] leading-snug">{t(body)}</span>
                 </span>
               </button>
             </li>
           ))}
         </ul>
-        <p className="bg-sand mt-6 flex gap-3 rounded-2xl p-4 text-[0.93rem]">
+        <p className="bg-sand mt-4 flex gap-3 rounded-2xl p-3.5 text-[0.88rem]">
           <Home size={18} className="text-green mt-0.5 shrink-0" aria-hidden />
           <span>{t("Cooking at home? Households don't donate through FoodRescue, but you can contact an NGO directly from the")} <Link to="/ngos" className="link">{t('NGO directory')}</Link>.</span>
         </p>
-        <p className="text-ink-soft mt-5">{t('Already registered?')} <Link to="/login" className="link">{t('Log in')}</Link></p>
+        <p className="text-ink-soft mt-4">{t('Already registered?')} <Link to="/login" className="link">{t('Log in')}</Link></p>
       </div>
     );
   }

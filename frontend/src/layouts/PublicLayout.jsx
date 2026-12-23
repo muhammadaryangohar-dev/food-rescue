@@ -24,6 +24,7 @@ export default function PublicLayout() {
   const [open, setOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const location = useLocation();
+  const onHome = location.pathname === '/';
 
   useEffect(() => {
     setOpen(false);
@@ -45,15 +46,15 @@ export default function PublicLayout() {
     <Link to={basePath(user)} className="btn btn-primary">{t('Open dashboard')}</Link>
   ) : (
     <>
-      <Link to="/login" className="btn btn-quiet !border-transparent !bg-transparent">{t('Log in')}</Link>
-      <Link to="/register" className="btn btn-primary">{t('Join us')}</Link>
+      <Link to="/login" className="btn btn-pill btn-quiet !border-transparent !bg-transparent">{t('Log in')}</Link>
+      <Link to="/register" className="btn btn-pill btn-primary">{t('Join us')}</Link>
     </>
   );
 
   return (
     <div className="flex min-h-dvh flex-col">
       <a href="#main" className="btn btn-primary sr-only focus:not-sr-only focus:!absolute focus:top-2 focus:left-2 focus:z-50">{t('Skip to content')}</a>
-      <header className={cx('site-header sticky top-[env(safe-area-inset-top,0px)] z-40 border-b border-line', scrolled && 'is-scrolled')}>
+      <header className={cx('site-header sticky top-[env(safe-area-inset-top,0px)] z-40 border-b border-line', scrolled && 'is-scrolled', onHome && '-mb-[4.5rem]', onHome && !scrolled && !open && 'is-clear')}>
         <div className="mx-auto flex h-[4.5rem] max-w-[82rem] items-center justify-between gap-4 px-4 sm:px-8">
           <Brand />
           <nav aria-label={t('Main')} className="hidden items-center gap-1 lg:flex">
@@ -94,7 +95,7 @@ export default function PublicLayout() {
           <div className="min-w-0">
             <Brand />
             <p className="text-ink-soft mt-4 max-w-[38ch]">{t('Surplus food prevention and redistribution for licensed kitchens, NGOs and Food Riders in Islamabad and Rawalpindi.')}</p>
-            <p className="eyebrow mt-6"><span className="live-dot" aria-hidden /><MapPin size={15} aria-hidden />{t('Islamabad and Rawalpindi')}</p>
+            <p className="eyebrow mt-6"><MapPin size={15} aria-hidden />{t('Islamabad and Rawalpindi')}</p>
           </div>
           <div>
             <h2 className="mb-4 text-sm font-bold tracking-[0.08em] uppercase">{t('Explore')}</h2>

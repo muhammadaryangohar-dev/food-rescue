@@ -71,6 +71,9 @@
 
 /* the public header gets a soft glass look once the page scrolls under it */
 .site-header { background: color-mix(in srgb, var(--color-cream) 86%, transparent); backdrop-filter: saturate(1.4) blur(12px); transition: box-shadow var(--dur) var(--ease), background-color var(--dur) var(--ease); }
+/* over the landing hero the bar is see-through, so the hero background runs behind it; it turns solid once the page scrolls */
+.site-header.is-clear { background: transparent; backdrop-filter: none; border-bottom-color: transparent; }
+.site-header { transition: box-shadow var(--dur) var(--ease), background-color var(--dur) var(--ease), border-color var(--dur) var(--ease); }
 .site-header.is-scrolled { box-shadow: 0 8px 24px -20px rgb(16 45 32 / 0.45); }
 .nav-link { position: relative; padding: 0.45rem 0.85rem; border-radius: 999px; font-weight: 500; transition: color var(--dur) var(--ease), background-color var(--dur) var(--ease); }
 .nav-link::after { content: ""; position: absolute; left: 0.85rem; right: 0.85rem; bottom: 0.15rem; height: 2px; border-radius: 2px; background: var(--color-clay); transform: scaleX(0); transition: transform var(--dur) var(--ease); }
@@ -114,3 +117,13 @@
    each section, so the gap between any two sections is always the same. */
 .section-y { padding-block: 3rem; }
 @media (min-width: 1024px) { .section-y { padding-block: 4rem; } }
+
+/* rounded pill buttons for the public header and the landing hero */
+.btn-pill { border-radius: 999px; letter-spacing: -0.005em; }
+.btn-pill.btn-primary { background: var(--color-green-deep); }
+.btn-pill.btn-primary:hover:not(:disabled) { background: var(--color-green); }
+html[data-theme="dark"] .btn-pill.btn-primary { background: var(--color-green); }
+.btn-pill.btn-quiet { background: transparent; border-color: color-mix(in srgb, var(--color-ink) 35%, transparent); }
+.btn-pill.btn-quiet:hover:not(:disabled) { background: color-mix(in srgb, var(--color-ink) 6%, transparent); border-color: var(--color-ink); }
+.site-header .nav-link { font-size: 0.95rem; letter-spacing: -0.005em; }
+

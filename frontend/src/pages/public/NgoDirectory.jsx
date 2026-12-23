@@ -23,7 +23,7 @@ function Results({ data }) {
   return (
     <>
       <p className="text-ink-soft mb-4 inline-flex items-center gap-2 text-sm font-semibold" role="status">
-        <span className="live-dot" aria-hidden />
+        
         <span><span className="text-ink">{data.count === 1 ? t('1 NGO') : t('{n} NGOs', { n: data.count })}</span>{where && ` · ${where}`}</span>
       </p>
       {/* key: the list re-animates when the page changes */}
